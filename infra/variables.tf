@@ -3,9 +3,16 @@ variable "aws_region" {
   default = "us-east-1"
 }
 
-variable "localstack_endpoint" {
-  type    = string
-  default = "http://localhost:4566"
+variable "endpoint" {
+  description = "Custom AWS endpoint, e.g. LocalStack's. Empty for real AWS."
+  type        = string
+  default     = ""
+}
+
+variable "force_destroy" {
+  description = "Let `destroy` delete the S3 bucket even if it holds objects."
+  type        = bool
+  default     = false
 }
 
 variable "stream_name" {

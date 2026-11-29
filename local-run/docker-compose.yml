@@ -1,3 +1,5 @@
+name: rt_stream  # keep the project name from when this file lived at the repo root
+
 services:
   localstack:
     image: localstack/localstack:4.14.0
@@ -14,7 +16,7 @@ services:
       retries: 30
 
   kinesis-efo-connector:
-    build: ./connector
+    build: ../connector
     profiles: ["kinesis"]
     depends_on:
       localstack:

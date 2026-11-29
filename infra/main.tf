@@ -11,5 +11,5 @@ resource "aws_kinesis_stream_consumer" "efo" {
 
 resource "aws_s3_bucket" "rt" {
   bucket        = var.s3_bucket
-  force_destroy = true
+  force_destroy = var.force_destroy
 }

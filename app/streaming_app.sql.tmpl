@@ -1,3 +1,5 @@
+-- Source: app/streaming_app.sql.tmpl. `make flink-sql` fills in its ${...} values
+-- for the chosen TARGET and writes app/build/streaming_app.sql (don't edit that).
 
 SET 'sql-client.execution.result-mode' = 'tableau';
 
@@ -18,18 +20,15 @@ CREATE TEMPORARY TABLE page_views (
   WATERMARK FOR event_time AS event_time - INTERVAL '1' HOUR
 ) WITH (
   'connector'    = 'kinesis',
-  'stream.arn'   = 'arn:aws:kinesis:us-east-1:000000000000:stream/rt-stream',
-  'aws.region'   = 'us-east-1',
+  'stream.arn'   = '${STREAM_ARN}',
+  'aws.region'   = '${AWS_REGION}',
 
-  -- LocalStack
-  'aws.endpoint' = 'http://localhost:4566',
-  'aws.credentials.provider'          = 'BASIC',
-  'aws.credentials.basic.accesskeyid' = 'test',
-  'aws.credentials.basic.secretkey'   = 'test',
+  -- Endpoint and credentials for this TARGET (env/<target>.mk)
+${FLINK_KINESIS_AWS_OPTIONS}
 
   'source.init.position'     = 'TRIM_HORIZON',
   'source.reader.type'       = 'EFO',
-  'source.efo.consumer.name' = 'rt-stream-efo',
+  'source.efo.consumer.name' = '${CONSUMER_NAME}',
   'source.efo.lifecycle'     = 'SELF_MANAGED',
 
   'format'                   = 'json',
@@ -37,7 +36,7 @@ CREATE TEMPORARY TABLE page_views (
 );
 
 -- S3 sink, partitioned by the date each record is processed (dt=YYYY-MM-DD).
--- Needs the flink-s3-fs-hadoop plugin + LocalStack s3.* settings (`make flink-s3`)
+-- Needs the flink-s3-fs-hadoop plugin + this TARGET's s3.* settings (`make flink-s3`)
 -- and the Parquet format jars (`make flink-parquet`)
 CREATE TEMPORARY TABLE page_views_s3 (
   user_id     BIGINT,
@@ -48,7 +47,7 @@ CREATE TEMPORARY TABLE page_views_s3 (
   dt          STRING
 ) PARTITIONED BY (dt) WITH (
   'connector' = 'filesystem',
-  'path'      = 's3a://rt-stream-bucket/page_views',
+  'path'      = 's3a://${S3_BUCKET}/page_views',
   'format'    = 'parquet',
   'parquet.compression' = 'SNAPPY',
 
@@ -70,7 +69,7 @@ CREATE TEMPORARY TABLE page_views_agg_s3 (
   dt           STRING
 ) PARTITIONED BY (dt) WITH (
   'connector' = 'filesystem',
-  'path'      = 's3a://rt-stream-bucket/page_views_agg',
+  'path'      = 's3a://${S3_BUCKET}/page_views_agg',
   'format'    = 'parquet',
   'parquet.compression' = 'SNAPPY',
 

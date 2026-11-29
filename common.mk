@@ -1,0 +1,41 @@
+# Shared by every Makefile in the repo: `include` it (with the right relative
+# path) before defining any targets.
+
+ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+
+.DEFAULT_GOAL := help
+MAKEFLAGS += --no-print-directory
+
+# Where to run: a file in env/ (local = LocalStack, aws = a real account).
+# Pick one per command, e.g. `make tf-plan TARGET=aws`.
+TARGET ?= local
+
+# AWS resources. Override on the command line, e.g.
+# `make kinesis-put STREAM_NAME=other`; overrides reach sub-makes automatically.
+AWS_REGION    ?= us-east-1
+STREAM_NAME   ?= rt-stream
+CONSUMER_NAME ?= rt-stream-efo
+SHARD_COUNT   ?= 1
+
+LOCALSTACK_URL := http://localhost:4566
+
+# Read by local-run/docker-compose.yml
+export AWS_REGION STREAM_NAME CONSUMER_NAME
+
+# Containers run as the current user so files they write stay ours
+DOCKER_RUN := docker run --rm --user $$(id -u):$$(id -g)
+
+# Target settings: endpoint, bucket, credentials, AWS CLI, Terraform behaviour
+TARGET_FILE := $(ROOT)/env/$(TARGET).mk
+ifeq ($(wildcard $(TARGET_FILE)),)
+$(error Unknown TARGET '$(TARGET)'; expected one of: $(basename $(notdir $(wildcard $(ROOT)/env/*.mk))))
+endif
+include $(TARGET_FILE)
+
+# Lists every target with a `## description`, grouped by `##@` headers
+.PHONY: help
+help: ## Show this help
+	@echo "TARGET=$(TARGET) (settings in env/$(TARGET).mk)"
+	@awk 'BEGIN { FS = ":.*## " } \
+		/^##@/ { printf "\n%s\n", substr($$0, 5) } \
+		/^[a-zA-Z0-9_-]+:.*## / { printf "  %-26s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
