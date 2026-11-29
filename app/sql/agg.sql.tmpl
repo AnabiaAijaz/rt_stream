@@ -44,7 +44,7 @@ ${FLINK_KINESIS_AWS_OPTIONS}
 
 -- S3 sink, partitioned by the date each window is written (dt=YYYY-MM-DD).
 -- Needs the flink-s3-fs-hadoop plugin, this TARGET's s3.* settings and the
--- Parquet format jars (all from `make flink-dependencies`)
+-- Parquet format jars (all set up by the Flink image and its compose services)
 CREATE TEMPORARY TABLE page_views_agg_s3 (
   postcode     STRING,
   window_start TIMESTAMP(3),

@@ -30,3 +30,43 @@ services:
       # Registers its own consumer, separate from the Flink jobs' ones
       CONSUMER_NAME: ${DEBUG_CONSUMER_NAME:-rt-stream-efo-debug}
       STARTING_POSITION: ${STARTING_POSITION:-TRIM_HORIZON}
+
+  # Flink cluster for the jobs (make flink-start / flink-stop), from the image
+  # `make flink-image` builds (app/Dockerfile). In its own profile so it starts
+  # and stops apart from LocalStack, and without it for TARGET=aws; on the same
+  # network, so the jobs reach LocalStack at http://localstack:4566.
+  jobmanager:
+    image: ${FLINK_IMAGE:-rt-stream-flink:2.2.1}
+    profiles: ["flink"]
+    command: jobmanager
+    ports:
+      - "8081:8081"   # REST API and web UI
+    environment: &flink-environment
+      JOB_MANAGER_RPC_ADDRESS: jobmanager
+      ENABLE_BUILT_IN_PLUGINS: flink-s3-fs-hadoop-${FLINK_VERSION:-2.2.1}.jar
+      TASK_MANAGER_NUMBER_OF_TASK_SLOTS: ${FLINK_TASK_SLOTS:-2}
+      # TARGET-specific s3.* settings (FLINK_S3_PROPERTIES in env/<target>.mk)
+      FLINK_PROPERTIES: ${FLINK_S3_PROPERTIES:-}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      # TARGET=aws: credentials from the shell that starts the cluster (unset
+      # ones stay unset). TARGET=local's jobs use fixed test credentials.
+      AWS_ACCESS_KEY_ID:
+      AWS_SECRET_ACCESS_KEY:
+      AWS_SESSION_TOKEN:
+    volumes:
+      # The jobs' SQL from `make flink-sql`, for sql-client.sh (make flink-run)
+      - ../app/build:/opt/rt-stream/sql:ro
+    # Healthy once a TaskManager has registered, so jobs can be submitted
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8081/overview | grep -q '\"taskmanagers\":[1-9]'"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  taskmanager:
+    image: ${FLINK_IMAGE:-rt-stream-flink:2.2.1}
+    profiles: ["flink"]
+    command: taskmanager
+    depends_on:
+      - jobmanager
+    environment: *flink-environment

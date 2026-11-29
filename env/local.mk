@@ -9,6 +9,10 @@ USES_LOCALSTACK := yes
 # Custom AWS endpoint (empty = the real AWS endpoints)
 AWS_ENDPOINT := $(LOCALSTACK_URL)
 
+# The same, as the Flink containers reach it: LocalStack's service name on
+# their shared compose network (local-run/docker-compose.yml)
+FLINK_AWS_ENDPOINT := http://localstack:4566
+
 S3_BUCKET ?= rt-stream-bucket
 
 # Docker flags that give a container AWS credentials. LocalStack accepts any.
@@ -26,17 +30,17 @@ TF_FORCE_DESTROY  := true
 
 # Connection options for the Kinesis table in the app/sql/*.sql.tmpl jobs
 define FLINK_KINESIS_AWS_OPTIONS
-  'aws.endpoint'                      = '$(AWS_ENDPOINT)',
+  'aws.endpoint'                      = '$(FLINK_AWS_ENDPOINT)',
   'aws.credentials.provider'          = 'BASIC',
   'aws.credentials.basic.accesskeyid' = 'test',
   'aws.credentials.basic.secretkey'   = 'test',
 endef
 
-# Written into Flink's conf/config.yaml by `make flink-dependencies`
-define FLINK_S3_CONFIG
-s3:
-  endpoint: $(AWS_ENDPOINT)
-  path.style.access: true
-  access-key: test
-  secret-key: test
+# Flink config for the S3 filesystem, given to the Flink containers in
+# FLINK_PROPERTIES: one flat `key: value` per line, no spaces within values
+define FLINK_S3_PROPERTIES
+s3.endpoint: $(FLINK_AWS_ENDPOINT)
+s3.path.style.access: true
+s3.access-key: test
+s3.secret-key: test
 endef

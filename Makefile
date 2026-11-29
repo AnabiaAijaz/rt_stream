@@ -4,7 +4,7 @@
 # Each folder owns its own Makefile and can be used directly:
 #   local-run/  LocalStack           (make -C local-run help)
 #   infra/      Terraform            (make -C infra help)
-#   app/        Flink setup          (make -C app help)
+#   app/        Flink image and jobs (make -C app help)
 #   tests/      Integration tests    (make -C tests help)
 # This file keeps the familiar target names and wires up the dependencies
 # between folders (e.g. Terraform needs LocalStack running).
@@ -59,11 +59,11 @@ tf: ## Run any terraform command: make tf ARGS="state list"
 
 ##@ Flink (app/)
 
-.PHONY: flink-dependencies flink-sql flink-run flink-run-raw flink-run-agg \
-	flink-start flink-stop flink-restart flink-clean
+.PHONY: flink-image flink-sql flink-run flink-run-raw flink-run-agg \
+	flink-start flink-stop flink-restart flink-logs flink-clean
 
-flink-dependencies: ## Install Flink, its S3/Parquet/Kinesis jars and config for TARGET
-	$(MAKE) -C app flink-dependencies
+flink-image: ## Build the Flink Docker image (Flink + Kinesis connector + Parquet jars)
+	$(MAKE) -C app flink-image
 
 flink-sql: ## Write app/build/{raw,agg}.sql for TARGET (stream ARN from Terraform)
 	$(MAKE) -C app flink-sql STREAM_ARN="$$($(MAKE) -s -C infra output NAME=stream_arn)"
@@ -77,16 +77,19 @@ flink-run-raw: flink-sql ## Submit only the raw job (records to S3 as-is)
 flink-run-agg: flink-sql ## Submit only the aggregation job
 	$(MAKE) -C app flink-run-agg
 
-flink-start: ## Start the local Flink cluster
+flink-start: ## Start the Flink cluster in Docker (builds the image if needed)
 	$(MAKE) -C app flink-start
 
-flink-stop: ## Stop the local Flink cluster (and its running jobs)
+flink-stop: ## Stop and remove the Flink containers (and their running jobs)
 	$(MAKE) -C app flink-stop
 
-flink-restart: ## Restart the local Flink cluster, e.g. after flink-dependencies
+flink-restart: ## Restart the Flink cluster, e.g. after switching TARGET
 	$(MAKE) -C app flink-restart
 
-flink-clean: ## Stop the local Flink cluster and delete the Flink download and builds
+flink-logs: ## Follow the Flink JobManager and TaskManager logs
+	$(MAKE) -C app flink-logs
+
+flink-clean: ## Stop the Flink cluster and remove its image
 	$(MAKE) -C app flink-clean
 
 ##@ Tests (tests/)

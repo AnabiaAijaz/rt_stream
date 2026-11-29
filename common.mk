@@ -23,7 +23,7 @@ AGG_CONSUMER_NAME ?= rt-stream-efo-agg
 
 LOCALSTACK_URL := http://localhost:4566
 
-# The local Flink cluster's REST API and UI
+# The Flink cluster's REST API and UI (the JobManager container's published port)
 FLINK_REST ?= http://localhost:8081
 
 # Read by local-run/docker-compose.yml and the app/sql templates

@@ -2,7 +2,10 @@
 #
 # Credentials are taken from your shell, never stored here: AWS_PROFILE (with
 # ~/.aws config/credentials files), or AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
-# and AWS_SESSION_TOKEN. Run Flink from a shell that has them as well.
+# and AWS_SESSION_TOKEN. The Flink containers only get the AWS_ACCESS_KEY_ID,
+# AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN variables, so start Flink from a
+# shell that has them, e.g. after
+#   eval "$(aws configure export-credentials --format env)"
 #
 # Real resources cost money while they exist (Kinesis and EFO bill per
 # shard-hour, even when idle): `make tf-destroy TARGET=aws` when done.
@@ -10,6 +13,7 @@
 USES_LOCALSTACK :=
 
 AWS_ENDPOINT :=
+FLINK_AWS_ENDPOINT :=
 
 # Bucket names are global across all AWS accounts, so there is no safe default
 S3_BUCKET ?= $(error TARGET=aws needs S3_BUCKET=<a globally unique bucket name>)
@@ -39,8 +43,6 @@ define FLINK_KINESIS_AWS_OPTIONS
   'aws.credentials.provider' = 'AUTO',
 endef
 
-# No s3: settings: the S3 filesystem uses the real endpoint and the default
+# No s3.* settings: the S3 filesystem uses the real endpoint and the default
 # credentials chain (env vars or IAM role)
-define FLINK_S3_CONFIG
-# s3: defaults (real AWS endpoint, default credentials chain)
-endef
+FLINK_S3_PROPERTIES :=
