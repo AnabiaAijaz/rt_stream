@@ -23,6 +23,9 @@ AGG_CONSUMER_NAME ?= rt-stream-efo-agg
 
 LOCALSTACK_URL := http://localhost:4566
 
+# The local Flink cluster's REST API and UI
+FLINK_REST ?= http://localhost:8081
+
 # Read by local-run/docker-compose.yml and the app/sql templates
 export AWS_REGION STREAM_NAME RAW_CONSUMER_NAME AGG_CONSUMER_NAME
 

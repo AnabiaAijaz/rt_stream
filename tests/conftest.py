@@ -1,0 +1,156 @@
+"""Shared setup for the integration tests of the Flink jobs.
+
+The tests run against the pipeline as deployed: the Kinesis stream, its EFO
+consumers and the bucket (make tf-apply), and both Flink jobs running on the
+local cluster (make flink-run). They put records tagged with postcodes unique to
+the run and look for them in the jobs' S3 output, so other data on the stream
+doesn't disturb them. Settings come from the environment (see tests/Makefile).
+"""
+import io
+import json
+import logging
+import os
+import time
+import urllib.request
+from datetime import datetime, timezone
+
+import boto3
+import pyarrow.parquet as pq
+import pytest
+
+log = logging.getLogger("it")
+logging.getLogger("botocore").setLevel(logging.WARNING)  # no "Found credentials..."
+
+STREAM = os.environ["STREAM_NAME"]
+BUCKET = os.environ["S3_BUCKET"]
+REGION = os.environ.get("AWS_REGION", "us-east-1")
+CONSUMERS = {"raw": os.environ["RAW_CONSUMER_NAME"], "agg": os.environ["AGG_CONSUMER_NAME"]}
+FLINK_REST = os.environ.get("FLINK_REST", "http://localhost:8081")
+
+# pipeline.name of each job (app/sql/*.sql.tmpl)
+JOB_NAMES = {"raw": "rt-stream-raw", "agg": "rt-stream-agg"}
+
+# Output reaches S3 when a checkpoint completes (every 30 s), so allow a few
+OUTPUT_TIMEOUT = 150
+
+
+# --- Flink -------------------------------------------------------------------
+
+def flink_get(path):
+    with urllib.request.urlopen(FLINK_REST + path, timeout=10) as resp:
+        return json.load(resp)
+
+
+def running_jobs():
+    """{pipeline name: [job ids]} of the RUNNING jobs."""
+    jobs = {}
+    for job in flink_get("/jobs/overview")["jobs"]:
+        if job["state"] == "RUNNING":
+            jobs.setdefault(job["name"], []).append(job["jid"])
+    return jobs
+
+
+def num_restarts(job_id):
+    metrics = flink_get(f"/jobs/{job_id}/metrics?get=numRestarts")
+    return int(metrics[0]["value"]) if metrics else 0
+
+
+# --- Kinesis -----------------------------------------------------------------
+
+def put_records(kinesis, records):
+    """Put records (dicts are sent as JSON, bytes as-is) in order, in one call."""
+    entries = []
+    for i, rec in enumerate(records):
+        data = rec if isinstance(rec, bytes) else json.dumps(rec).encode()
+        entries.append({"Data": data, "PartitionKey": str(i)})
+    resp = kinesis.put_records(StreamName=STREAM, Records=entries)
+    assert resp["FailedRecordCount"] == 0, resp
+
+
+# --- S3 output ---------------------------------------------------------------
+
+class S3Table:
+    """Rows of one sink table (a folder of dt=... partitions of Parquet files).
+
+    Only files written since `since` (epoch seconds) are read, each once.
+    """
+
+    def __init__(self, s3, name, since):
+        self.s3, self.name, self.since = s3, name, since
+        self._rows = {}  # key -> rows of that file
+
+    def rows(self):
+        paginator = self.s3.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=BUCKET, Prefix=f"{self.name}/"):
+            for obj in page.get("Contents", []):
+                key = obj["Key"]
+                if ("/part-" not in key or key in self._rows
+                        or obj["LastModified"].timestamp() < self.since):
+                    continue
+                body = self.s3.get_object(Bucket=BUCKET, Key=key)["Body"].read()
+                dt = key.split("/")[1].removeprefix("dt=")  # partition column
+                self._rows[key] = [dict(row, dt=dt)
+                                   for row in pq.read_table(io.BytesIO(body)).to_pylist()]
+        return [row for rows in self._rows.values() for row in rows]
+
+
+def wait_for(what, check, timeout=OUTPUT_TIMEOUT, interval=5):
+    """Call check() until it returns something truthy; fail after timeout."""
+    log.info("waiting up to %ss for %s", timeout, what)
+    deadline = time.time() + timeout
+    while True:
+        result = check()
+        if result:
+            return result
+        if time.time() > deadline:
+            pytest.fail(f"timed out after {timeout}s waiting for {what}", pytrace=False)
+        time.sleep(interval)
+
+
+def epoch(ts):
+    """Epoch seconds of a timestamp read from Parquet (naive values are UTC)."""
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    return ts.timestamp()
+
+
+def utc(seconds):
+    """Naive UTC datetime, as TIMESTAMP columns are read back from Parquet."""
+    return datetime.fromtimestamp(seconds, timezone.utc).replace(tzinfo=None)
+
+
+# --- Fixtures ----------------------------------------------------------------
+
+@pytest.fixture(scope="session")
+def kinesis():
+    return boto3.client("kinesis", region_name=REGION)
+
+
+@pytest.fixture(scope="session")
+def s3():
+    return boto3.client("s3", region_name=REGION)
+
+
+@pytest.fixture(scope="session")
+def jobs():
+    """Job id per job ("raw"/"agg"); fails early if they aren't both running once."""
+    try:
+        running = running_jobs()
+    except OSError as e:
+        running, error = None, e
+    if running is None:
+        pytest.fail(f"Flink isn't reachable at {FLINK_REST} ({error}): run make flink-start",
+                    pytrace=False)
+    found = {}
+    for job, name in JOB_NAMES.items():
+        ids = running.get(name, [])
+        if len(ids) != 1:
+            pytest.fail(f"expected 1 running {name} job, found {len(ids)}: "
+                        "run make flink-run (and cancel any duplicates)", pytrace=False)
+        found[job] = ids[0]
+    return found
+
+
+@pytest.fixture(scope="session")
+def restarts_at_start(jobs):
+    return {job: num_restarts(jid) for job, jid in jobs.items()}

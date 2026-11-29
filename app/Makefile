@@ -49,7 +49,6 @@ SQL_VARS := $$STREAM_ARN $$AWS_REGION $$RAW_CONSUMER_NAME $$AGG_CONSUMER_NAME \
 # Each job runs at parallelism.default (1), and jobs never share slots, so the
 # TaskManager needs one slot per job to run them all at once
 FLINK_TASK_SLOTS := $(words $(JOBS))
-FLINK_REST       ?= http://localhost:8081
 
 # Multi-line target settings, exported so recipes can read them from the shell
 export FLINK_KINESIS_AWS_OPTIONS FLINK_S3_CONFIG

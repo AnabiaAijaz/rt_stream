@@ -5,6 +5,7 @@
 #   local-run/  LocalStack           (make -C local-run help)
 #   infra/      Terraform            (make -C infra help)
 #   app/        Flink setup          (make -C app help)
+#   tests/      Integration tests    (make -C tests help)
 # This file keeps the familiar target names and wires up the dependencies
 # between folders (e.g. Terraform needs LocalStack running).
 #
@@ -87,3 +88,10 @@ flink-restart: ## Restart the local Flink cluster, e.g. after flink-dependencies
 
 flink-clean: ## Stop the local Flink cluster and delete the Flink download and builds
 	$(MAKE) -C app flink-clean
+
+##@ Tests (tests/)
+
+.PHONY: test
+
+test: ## Integration tests against LocalStack and the running jobs (~3 min; ARGS='-k raw')
+	$(MAKE) -C tests test
