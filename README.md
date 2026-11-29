@@ -1,0 +1,112 @@
+# rt-stream
+
+A real-time pipeline: page-view events are put on a Kinesis stream, and two
+Flink SQL jobs read them through their own Enhanced Fan-Out (EFO) consumers and
+write Parquet files to S3:
+
+| Job   | Output                         | What it writes                                     |
+|-------|--------------------------------|----------------------------------------------------|
+| `raw` | `s3://<bucket>/page_views`     | Every event as-is                                  |
+| `agg` | `s3://<bucket>/page_views_agg` | Page views per postcode per 1-minute event-time window |
+
+Locally, Kinesis and S3 come from [LocalStack](https://github.com/localstack/localstack),
+and Flink runs as a JobManager and a TaskManager in Docker. The same commands
+also work against a real AWS account (see [Running on AWS](#running-on-aws)).
+
+## Requirements
+
+- Docker with the Compose plugin (`docker compose`)
+- GNU Make, `curl`, `python3` and `envsubst` (from `gettext`)
+
+Terraform, the AWS CLI, Maven, Flink and the test tools all run in containers,
+so you don't need to install them.
+
+## Quick start (local)
+
+Run these from the repo root:
+
+```sh
+make tf-apply        # start LocalStack; create the stream, EFO consumers and bucket
+make flink-start     # build the Flink image (a few minutes the first time) and start the cluster
+make flink-run       # submit both jobs
+make generate-data   # put 10 random events every 5 s until Ctrl-C
+make read-s3         # show the newest rows the jobs wrote to S3
+```
+
+The jobs commit files to S3 on each checkpoint (every 30 s). The `agg` job
+writes a window about 1 minute after it closes, so `page_views_agg` takes a
+little longer to fill.
+
+Flink's web UI is at <http://localhost:8081>, and LocalStack runs at
+<http://localhost:4566>.
+
+## Common tasks
+
+| Command | What it does |
+|---------|--------------|
+| `make help` | List every target |
+| `make generate-data N=50 INTERVAL=2` | Change the batch size and interval; `ROUNDS=3` stops after 3 batches, `MAX_DELAY=60` sets how far back (s) event timestamps go |
+| `make read-s3 TABLE=page_views_agg LIMIT=20` | Show one table only |
+| `make read-s3 SQL='SELECT postcode, sum(pageviews) FROM page_views_agg GROUP BY 1'` | Run your own DuckDB query over the output |
+| `make flink-run-raw` / `make flink-run-agg` | Submit only one job |
+| `make flink-logs` | Follow the JobManager and TaskManager logs |
+| `make test` | Run the integration tests (about 1 minute); needs both jobs running. `ARGS='-k raw'` passes options to pytest |
+
+Each folder has its own Makefile, and `make -C <folder> help` lists its targets:
+
+- `local-run/`: LocalStack, test data and reading S3
+- `infra/`: Terraform
+- `app/`: the Flink image, compose services and job SQL
+- `tests/`: integration tests
+
+## Changing things
+
+- **Job SQL:** edit `app/sql/*.sql.tmpl`, then run `make flink-run` again. It
+  fills in the templates (writing `app/build/`) and submits the jobs. Cancel
+  the old jobs first, in the UI, or with `make flink-restart`.
+- **Flink, Hadoop or connector versions:** they're set at the top of
+  `app/Makefile`. `make flink-restart` rebuilds the image with them.
+- **Stream, consumer or bucket names:** they're set in `common.mk` and
+  `env/*.mk`. You can override them on the command line, e.g.
+  `make tf-apply STREAM_NAME=other`.
+
+## Stopping and cleaning up
+
+```sh
+make flink-stop        # stop and remove the Flink containers (running jobs stop with them)
+make localstack-down   # stop LocalStack; its streams and buckets are not kept
+make flink-clean       # also remove the Flink image
+```
+
+LocalStack doesn't keep its data between restarts. After `make localstack-up`,
+run `make tf-apply` and `make flink-run` again.
+
+## Running on AWS
+
+Add `TARGET=aws` to each command (settings are in `env/aws.mk`). Use a bucket
+name that's unique across all of AWS:
+
+```sh
+export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... AWS_SESSION_TOKEN=...
+# or, with a profile: eval "$(aws configure export-credentials --format env)"
+
+make tf-apply      TARGET=aws S3_BUCKET=my-unique-bucket   # asks before applying
+make flink-restart TARGET=aws S3_BUCKET=my-unique-bucket   # the containers take the S3 settings at start
+make flink-run     TARGET=aws S3_BUCKET=my-unique-bucket
+```
+
+- **Credentials:** the Flink containers only receive the `AWS_ACCESS_KEY_ID`,
+  `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` variables, so export them
+  before starting Flink.
+- **Cost:** Kinesis and EFO bill per shard-hour even when idle. Remove
+  everything with `make tf-destroy TARGET=aws S3_BUCKET=my-unique-bucket` when
+  you're done.
+
+## Debugging the stream
+
+To watch the raw events on the stream, run a Python EFO consumer with its own
+consumer name. It doesn't affect the Flink jobs.
+
+```sh
+docker compose -f local-run/docker-compose.yml --profile kinesis up kinesis-efo-connector
+```
