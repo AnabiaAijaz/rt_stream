@@ -27,5 +27,6 @@ services:
       AWS_ACCESS_KEY_ID: test
       AWS_SECRET_ACCESS_KEY: test
       STREAM_NAME: ${STREAM_NAME:-rt-stream}
-      CONSUMER_NAME: ${CONSUMER_NAME:-rt-stream-efo}
+      # Registers its own consumer, separate from the Flink jobs' ones
+      CONSUMER_NAME: ${DEBUG_CONSUMER_NAME:-rt-stream-efo-debug}
       STARTING_POSITION: ${STARTING_POSITION:-TRIM_HORIZON}

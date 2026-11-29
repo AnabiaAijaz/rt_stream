@@ -1,4 +1,4 @@
-# Terraform for the stream, EFO consumer and bucket. Where they're created
+# Terraform for the stream, its EFO consumers and the bucket. Where they're created
 # depends on TARGET (see env/). For TARGET=local, LocalStack must be running:
 # `make -C ../local-run up`, or use the top-level tf-* targets, which start it.
 
@@ -14,7 +14,8 @@ TF := $(DOCKER_RUN) --network host $(TF_DOCKER_FLAGS) $(AWS_CREDENTIALS_DOCKER) 
 	-e TF_VAR_force_destroy=$(TF_FORCE_DESTROY) \
 	-e TF_VAR_aws_region=$(AWS_REGION) \
 	-e TF_VAR_stream_name=$(STREAM_NAME) \
-	-e TF_VAR_consumer_name=$(CONSUMER_NAME) \
+	-e TF_VAR_raw_consumer_name=$(RAW_CONSUMER_NAME) \
+	-e TF_VAR_agg_consumer_name=$(AGG_CONSUMER_NAME) \
 	-e TF_VAR_shard_count=$(SHARD_COUNT) \
 	-e TF_VAR_s3_bucket=$(S3_BUCKET) \
 	$(TF_IMAGE)

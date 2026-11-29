@@ -4,8 +4,15 @@ resource "aws_kinesis_stream" "rt" {
   retention_period = 24
 }
 
-resource "aws_kinesis_stream_consumer" "efo" {
-  name       = var.consumer_name
+# One EFO consumer per Flink job: each gets its own 2 MB/s per shard and its
+# own SubscribeToShard sessions, so the jobs read independently.
+resource "aws_kinesis_stream_consumer" "raw" {
+  name       = var.raw_consumer_name
+  stream_arn = aws_kinesis_stream.rt.arn
+}
+
+resource "aws_kinesis_stream_consumer" "agg" {
+  name       = var.agg_consumer_name
   stream_arn = aws_kinesis_stream.rt.arn
 }
 

@@ -35,17 +35,28 @@ AWS_CONNECTOR_STAMP := $(AWS_CONNECTOR_SRC)/.commit-$(AWS_CONNECTOR_COMMIT)
 KINESIS_MODULE      := flink-connector-aws/flink-sql-connector-aws-kinesis-streams
 KINESIS_JAR         := $(FLINK_LIB)/flink-sql-connector-aws-kinesis-streams.jar
 
-SQL_TEMPLATE := $(ROOT)/app/streaming_app.sql.tmpl
-SQL_FILE     := $(ROOT)/app/build/streaming_app.sql
+# Independent Flink SQL jobs, each with its own sink and EFO consumer:
+#   raw  every record to s3://$(S3_BUCKET)/page_views      (app/sql/raw.sql.tmpl)
+#   agg  per-postcode 1-minute counts to .../page_views_agg (app/sql/agg.sql.tmpl)
+JOBS    := raw agg
+SQL_DIR := $(ROOT)/app/sql
+SQL_OUT := $(ROOT)/app/build
 
-# The only ${VARS} filled into the template; any other $ is left alone
-SQL_VARS := $$STREAM_ARN $$AWS_REGION $$CONSUMER_NAME $$S3_BUCKET $$FLINK_KINESIS_AWS_OPTIONS
+# The only ${VARS} filled into the templates; any other $ is left alone
+SQL_VARS := $$STREAM_ARN $$AWS_REGION $$RAW_CONSUMER_NAME $$AGG_CONSUMER_NAME \
+            $$S3_BUCKET $$FLINK_KINESIS_AWS_OPTIONS
+
+# Each job runs at parallelism.default (1), and jobs never share slots, so the
+# TaskManager needs one slot per job to run them all at once
+FLINK_TASK_SLOTS := $(words $(JOBS))
+FLINK_REST       ?= http://localhost:8081
 
 # Multi-line target settings, exported so recipes can read them from the shell
 export FLINK_KINESIS_AWS_OPTIONS FLINK_S3_CONFIG
 
-# Marks the part of config.yaml that flink-s3 owns
-S3_BEGIN := \# BEGIN rt-stream s3 (managed by make flink-s3, TARGET-specific)
+# Marks the part of config.yaml that flink-dependencies owns. Matched by the
+# prefix, so blocks written under an older marker text are replaced too.
+S3_BEGIN := \# BEGIN rt-stream s3
 S3_END   := \# END rt-stream s3
 
 MVN := $(DOCKER_RUN) \
@@ -55,40 +66,87 @@ MVN := $(DOCKER_RUN) \
 
 ##@ Flink
 
-.PHONY: flink-download flink-s3 flink-parquet flink-kinesis-connector flink-sql flink-run
+.PHONY: flink-dependencies flink-sql flink-run $(JOBS:%=flink-run-%) \
+	flink-start flink-stop flink-restart flink-clean
 
-flink-download: $(FLINK_BIN) ## Download and extract Flink (checksum verified)
-
-# Rewrites its block on every run, so switching TARGET updates it. Also drops
-# the unmarked `s3:` section that older versions of this target appended.
-flink-s3: $(S3_PLUGIN) ## Enable the S3 filesystem plugin and set its s3: config for TARGET
-	@awk -v begin='$(S3_BEGIN)' -v end='$(S3_END)' ' \
-		$$0 == begin { skip = 1 } \
+# Jars are only fetched or built when missing. config.yaml is rewritten on every
+# run, so switching TARGET updates its s3: settings:
+#  - s3: replaces its own block, and drops the unmarked `s3:` section that
+#    older versions of this Makefile appended
+#  - numberOfTaskSlots is edited in place: a second, flat
+#    `taskmanager.numberOfTaskSlots` key would clash with the nested one
+flink-dependencies: $(S3_PLUGIN) $(PARQUET_JARS) $(KINESIS_JAR) ## Install Flink, its S3/Parquet/Kinesis jars and config for TARGET
+	@grep -qE '^  numberOfTaskSlots:' $(FLINK_CONFIG) \
+		|| { echo "No taskmanager numberOfTaskSlots in $(FLINK_CONFIG)" >&2; exit 1; }
+	@awk -v begin='$(S3_BEGIN)' -v end='$(S3_END)' -v slots='$(FLINK_TASK_SLOTS)' ' \
+		index($$0, begin) == 1 { skip = 1 } \
 		skip { if ($$0 == end) skip = 0; next } \
 		/^s3:/ { legacy = 1; next } \
 		legacy && /^  / { next } \
-		{ legacy = 0; print }' $(FLINK_CONFIG) > $(FLINK_CONFIG).tmp
-	@printf '%s\n%s\n%s\n' '$(S3_BEGIN)' "$$FLINK_S3_CONFIG" '$(S3_END)' >> $(FLINK_CONFIG).tmp
+		{ legacy = 0 } \
+		/^  numberOfTaskSlots:/ { $$0 = "  numberOfTaskSlots: " slots } \
+		{ print }' $(FLINK_CONFIG) > $(FLINK_CONFIG).tmp
+	@printf '%s\n%s\n%s\n' '$(S3_BEGIN) (managed by make flink-dependencies, TARGET-specific)' \
+		"$$FLINK_S3_CONFIG" '$(S3_END)' >> $(FLINK_CONFIG).tmp
 	@mv $(FLINK_CONFIG).tmp $(FLINK_CONFIG)
-	@echo "S3 filesystem configured for TARGET=$(TARGET) in $(FLINK_CONFIG)"
-
-flink-parquet: $(PARQUET_JARS) ## Install the Parquet SQL format and its Hadoop client
-	@echo "Parquet format installed in $(FLINK_LIB)"
-
-flink-kinesis-connector: $(KINESIS_JAR) ## Build the Kinesis SQL connector from source
-	@echo "Kinesis connector installed at $(KINESIS_JAR)"
+	@echo "Flink $(FLINK_VERSION) ready in $(FLINK_HOME): S3 plugin, Parquet and Kinesis jars;"
+	@echo "config: s3 for TARGET=$(TARGET), $(FLINK_TASK_SLOTS) task slots. Restart Flink to apply."
 
 # STREAM_ARN comes from Terraform: the top-level `make flink-sql` passes it in
-flink-sql: ## Fill in streaming_app.sql.tmpl for TARGET (needs STREAM_ARN=...)
+flink-sql: ## Fill in app/sql/*.sql.tmpl for TARGET into app/build/ (needs STREAM_ARN=...)
 	$(if $(STREAM_ARN),,$(error flink-sql needs STREAM_ARN; run `make flink-sql` from the repo root))
-	@mkdir -p $(dir $(SQL_FILE))
-	@STREAM_ARN='$(STREAM_ARN)' S3_BUCKET='$(S3_BUCKET)' \
-		envsubst '$(SQL_VARS)' < $(SQL_TEMPLATE) > $(SQL_FILE)
-	@echo "Wrote $(SQL_FILE) for TARGET=$(TARGET)"
+	@mkdir -p $(SQL_OUT)
+	@for job in $(JOBS); do \
+		STREAM_ARN='$(STREAM_ARN)' S3_BUCKET='$(S3_BUCKET)' \
+			envsubst '$(SQL_VARS)' < $(SQL_DIR)/$$job.sql.tmpl > $(SQL_OUT)/$$job.sql || exit 1; \
+		echo "Wrote $(SQL_OUT)/$$job.sql for TARGET=$(TARGET)"; \
+	done
 
-flink-run: ## Submit app/build/streaming_app.sql (from flink-sql) to the running Flink cluster
-	@test -f $(SQL_FILE) || { echo "No $(SQL_FILE): run make flink-sql first" >&2; exit 1; }
-	$(FLINK_HOME)/bin/sql-client.sh -f $(SQL_FILE)
+# Each job is submitted on its own (sql-client returns once it's running), after
+# checking the cluster has a free slot for every job being submitted
+flink-run:     RUN_JOBS := $(JOBS)
+flink-run-raw: RUN_JOBS := raw
+flink-run-agg: RUN_JOBS := agg
+
+flink-run: ## Submit both jobs (from flink-sql) to the running Flink cluster
+flink-run-raw: ## Submit only the raw job
+flink-run-agg: ## Submit only the aggregation job
+flink-run $(JOBS:%=flink-run-%):
+	@for job in $(RUN_JOBS); do test -f $(SQL_OUT)/$$job.sql \
+		|| { echo "No $(SQL_OUT)/$$job.sql: run make flink-sql first" >&2; exit 1; }; done
+	@overview=$$(curl -fsS -m 5 $(FLINK_REST)/overview) \
+		|| { echo "Flink isn't reachable at $(FLINK_REST): start it with $(FLINK_HOME)/bin/start-cluster.sh" >&2; exit 1; }; \
+	free=$$(echo "$$overview" | grep -o '"slots-available":[0-9]*' | cut -d: -f2); \
+	need=$(words $(RUN_JOBS)); \
+	[ "$$free" -ge "$$need" ] || { \
+		echo "Flink has $$free free task slot(s); $$need needed (one per job)." >&2; \
+		echo "Run make flink-dependencies and flink-restart, or cancel jobs you no longer need." >&2; exit 1; }
+	@for job in $(RUN_JOBS); do \
+		echo "Submitting $$job job ($(SQL_OUT)/$$job.sql)"; \
+		$(FLINK_HOME)/bin/sql-client.sh -f $(SQL_OUT)/$$job.sql || exit 1; \
+	done
+
+# Local standalone cluster (JobManager + TaskManager). For TARGET=aws, start it
+# from a shell with your AWS credentials: the jobs read them from its processes.
+flink-start: $(FLINK_BIN) ## Start the local Flink cluster (UI at FLINK_REST)
+	$(FLINK_HOME)/bin/start-cluster.sh
+
+# Running jobs stop with the cluster; resubmit them with flink-run
+flink-stop: ## Stop the local Flink cluster (and its running jobs)
+	$(FLINK_HOME)/bin/stop-cluster.sh
+
+flink-restart: ## Restart the local Flink cluster, e.g. after flink-dependencies
+	$(MAKE) flink-stop
+	$(MAKE) flink-start
+
+# Everything in $(FLINK_DIR) is downloaded or built: the Flink distribution
+# (with its jars and config), the connector source and the Maven cache.
+# `make flink-dependencies` puts it all back.
+flink-clean: ## Stop the local Flink cluster and delete everything in FLINK_DIR
+	$(if $(filter-out / $(ROOT),$(abspath $(FLINK_DIR))),,$(error Refusing to delete FLINK_DIR='$(FLINK_DIR)'))
+	@if [ -x $(FLINK_HOME)/bin/stop-cluster.sh ]; then $(FLINK_HOME)/bin/stop-cluster.sh; fi
+	rm -rf $(FLINK_DIR)
+	@echo "Removed $(FLINK_DIR)"
 
 # --- Flink distribution ---
 

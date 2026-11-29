@@ -14,13 +14,17 @@ TARGET ?= local
 # `make kinesis-put STREAM_NAME=other`; overrides reach sub-makes automatically.
 AWS_REGION    ?= us-east-1
 STREAM_NAME   ?= rt-stream
-CONSUMER_NAME ?= rt-stream-efo
 SHARD_COUNT   ?= 1
+
+# One EFO consumer per Flink job, so each job gets its own read throughput and
+# subscriptions and neither can disturb the other
+RAW_CONSUMER_NAME ?= rt-stream-efo-raw
+AGG_CONSUMER_NAME ?= rt-stream-efo-agg
 
 LOCALSTACK_URL := http://localhost:4566
 
-# Read by local-run/docker-compose.yml
-export AWS_REGION STREAM_NAME CONSUMER_NAME
+# Read by local-run/docker-compose.yml and the app/sql templates
+export AWS_REGION STREAM_NAME RAW_CONSUMER_NAME AGG_CONSUMER_NAME
 
 # Containers run as the current user so files they write stay ours
 DOCKER_RUN := docker run --rm --user $$(id -u):$$(id -g)

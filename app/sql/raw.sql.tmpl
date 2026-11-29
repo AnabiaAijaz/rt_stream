@@ -1,0 +1,72 @@
+-- Raw job: every page view, as-is, to S3. Runs independently of the
+-- aggregation job (app/sql/agg.sql.tmpl) and reads through its own EFO consumer.
+--
+-- `make flink-sql` fills in the ${...} values for the chosen TARGET and writes
+-- app/build/raw.sql (don't edit that).
+
+SET 'sql-client.execution.result-mode' = 'tableau';
+SET 'pipeline.name' = 'rt-stream-raw';
+
+-- The filesystem sink only finalises files on checkpoints
+SET 'execution.checkpointing.interval' = '30s';
+
+-- dt partitions are computed in UTC
+SET 'table.local-time-zone' = 'UTC';
+
+CREATE TEMPORARY TABLE page_views (
+  user_id     BIGINT,
+  postcode    STRING,
+  webpage     STRING,
+  `timestamp` BIGINT,                                -- epoch seconds
+  event_time  AS TO_TIMESTAMP_LTZ(`timestamp`, 0)
+) WITH (
+  'connector'    = 'kinesis',
+  'stream.arn'   = '${STREAM_ARN}',
+  'aws.region'   = '${AWS_REGION}',
+
+  -- Endpoint and credentials for this TARGET (env/<target>.mk)
+${FLINK_KINESIS_AWS_OPTIONS}
+
+  'source.init.position'     = 'TRIM_HORIZON',
+  'source.reader.type'       = 'EFO',
+  'source.efo.consumer.name' = '${RAW_CONSUMER_NAME}',
+  'source.efo.lifecycle'     = 'SELF_MANAGED',       -- created by Terraform
+
+  'format'                   = 'json',
+  'json.ignore-parse-errors' = 'true'
+);
+
+-- S3 sink, partitioned by the date each record is processed (dt=YYYY-MM-DD).
+-- Needs the flink-s3-fs-hadoop plugin, this TARGET's s3.* settings and the
+-- Parquet format jars (all from `make flink-dependencies`)
+CREATE TEMPORARY TABLE page_views_s3 (
+  user_id     BIGINT,
+  postcode    STRING,
+  webpage     STRING,
+  `timestamp` BIGINT,
+  event_time  TIMESTAMP_LTZ(3),
+  dt          STRING
+) PARTITIONED BY (dt) WITH (
+  'connector' = 'filesystem',
+  'path'      = 's3a://${S3_BUCKET}/page_views',
+  'format'    = 'parquet',
+  'parquet.compression' = 'SNAPPY',
+
+  -- Parquet is a bulk format: files also roll on every checkpoint
+  'sink.rolling-policy.rollover-interval' = '1 min',
+  'sink.rolling-policy.check-interval'    = '30 s',
+
+  'sink.partition-commit.trigger'     = 'process-time',
+  'sink.partition-commit.delay'       = '0 s',
+  'sink.partition-commit.policy.kind' = 'success-file'
+);
+
+INSERT INTO page_views_s3
+SELECT
+  user_id,
+  postcode,
+  webpage,
+  `timestamp`,
+  event_time,
+  DATE_FORMAT(CURRENT_TIMESTAMP, 'yyyy-MM-dd') AS dt
+FROM page_views;

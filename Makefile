@@ -1,4 +1,5 @@
-# rt-stream: local Kinesis + S3 (LocalStack), Terraform infra and a Flink SQL app.
+# rt-stream: local Kinesis + S3 (LocalStack), Terraform infra and two Flink SQL
+# jobs (raw records and per-postcode aggregates), each with its own EFO consumer.
 #
 # Each folder owns its own Makefile and can be used directly:
 #   local-run/  LocalStack           (make -C local-run help)
@@ -17,7 +18,7 @@ LOCALSTACK := $(if $(USES_LOCALSTACK),localstack-up)
 
 ##@ LocalStack (local-run/)
 
-.PHONY: localstack-up s3 kinesis-efo kinesis-put down
+.PHONY: localstack-up s3 kinesis-efo kinesis-put localstack-down
 
 localstack-up: ## Start LocalStack (Kinesis + S3) and wait until it's healthy
 	$(MAKE) -C local-run up
@@ -25,12 +26,12 @@ localstack-up: ## Start LocalStack (Kinesis + S3) and wait until it's healthy
 s3: ## Create the S3 bucket (Terraform also creates it)
 	$(MAKE) -C local-run s3
 
-kinesis-efo: tf-apply ## Create the Kinesis stream and its EFO consumer (via Terraform)
+kinesis-efo: tf-apply ## Create the Kinesis stream and its EFO consumers (via Terraform)
 
 kinesis-put: ## Put N random records (N=10), or one record with DATA='{...}'
 	$(MAKE) -C local-run put
 
-down: ## Stop and remove all LocalStack containers
+localstack-down: ## Stop and remove all LocalStack containers
 	$(MAKE) -C local-run down
 
 ##@ Terraform (infra/)
@@ -52,24 +53,34 @@ tf-destroy: $(LOCALSTACK) ## terraform destroy
 tf: ## Run any terraform command: make tf ARGS="state list"
 	$(MAKE) -C infra tf
 
-##@ Flink (app/; restart Flink after adding jars or config)
+##@ Flink (app/)
 
-.PHONY: flink-download flink-s3 flink-parquet flink-kinesis-connector flink-sql flink-run
+.PHONY: flink-dependencies flink-sql flink-run flink-run-raw flink-run-agg \
+	flink-start flink-stop flink-restart flink-clean
 
-flink-download: ## Download and extract Flink (checksum verified)
-	$(MAKE) -C app flink-download
+flink-dependencies: ## Install Flink, its S3/Parquet/Kinesis jars and config for TARGET
+	$(MAKE) -C app flink-dependencies
 
-flink-s3: ## Enable the S3 filesystem plugin and set its s3: config for TARGET
-	$(MAKE) -C app flink-s3
-
-flink-parquet: ## Install the Parquet SQL format and its Hadoop client
-	$(MAKE) -C app flink-parquet
-
-flink-kinesis-connector: ## Build the Kinesis SQL connector from source
-	$(MAKE) -C app flink-kinesis-connector
-
-flink-sql: ## Write app/build/streaming_app.sql for TARGET (stream ARN from Terraform)
+flink-sql: ## Write app/build/{raw,agg}.sql for TARGET (stream ARN from Terraform)
 	$(MAKE) -C app flink-sql STREAM_ARN="$$($(MAKE) -s -C infra output NAME=stream_arn)"
 
-flink-run: flink-sql ## Submit the app to the running Flink cluster
+flink-run: flink-sql ## Submit both jobs (raw + agg) to the running Flink cluster
 	$(MAKE) -C app flink-run
+
+flink-run-raw: flink-sql ## Submit only the raw job (records to S3 as-is)
+	$(MAKE) -C app flink-run-raw
+
+flink-run-agg: flink-sql ## Submit only the aggregation job
+	$(MAKE) -C app flink-run-agg
+
+flink-start: ## Start the local Flink cluster
+	$(MAKE) -C app flink-start
+
+flink-stop: ## Stop the local Flink cluster (and its running jobs)
+	$(MAKE) -C app flink-stop
+
+flink-restart: ## Restart the local Flink cluster, e.g. after flink-dependencies
+	$(MAKE) -C app flink-restart
+
+flink-clean: ## Stop the local Flink cluster and delete the Flink download and builds
+	$(MAKE) -C app flink-clean

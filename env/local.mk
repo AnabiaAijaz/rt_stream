@@ -24,7 +24,7 @@ TF_DOCKER_FLAGS   :=
 TF_APPLY_FLAGS    := -auto-approve
 TF_FORCE_DESTROY  := true
 
-# Connection options for the Kinesis table in app/streaming_app.sql.tmpl
+# Connection options for the Kinesis table in the app/sql/*.sql.tmpl jobs
 define FLINK_KINESIS_AWS_OPTIONS
   'aws.endpoint'                      = '$(AWS_ENDPOINT)',
   'aws.credentials.provider'          = 'BASIC',
@@ -32,7 +32,7 @@ define FLINK_KINESIS_AWS_OPTIONS
   'aws.credentials.basic.secretkey'   = 'test',
 endef
 
-# Written into Flink's conf/config.yaml by `make flink-s3`
+# Written into Flink's conf/config.yaml by `make flink-dependencies`
 define FLINK_S3_CONFIG
 s3:
   endpoint: $(AWS_ENDPOINT)
