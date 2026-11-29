@@ -11,7 +11,7 @@ MAKEFLAGS += --no-print-directory
 TARGET ?= local
 
 # AWS resources. Override on the command line, e.g.
-# `make kinesis-put STREAM_NAME=other`; overrides reach sub-makes automatically.
+# `make generate-data STREAM_NAME=other`; overrides reach sub-makes automatically.
 AWS_REGION    ?= us-east-1
 STREAM_NAME   ?= rt-stream
 SHARD_COUNT   ?= 1

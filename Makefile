@@ -18,7 +18,7 @@ LOCALSTACK := $(if $(USES_LOCALSTACK),localstack-up)
 
 ##@ LocalStack (local-run/)
 
-.PHONY: localstack-up s3 kinesis-efo kinesis-put localstack-down
+.PHONY: localstack-up s3 kinesis-efo generate-data read-s3 localstack-down
 
 localstack-up: ## Start LocalStack (Kinesis + S3) and wait until it's healthy
 	$(MAKE) -C local-run up
@@ -28,8 +28,11 @@ s3: ## Create the S3 bucket (Terraform also creates it)
 
 kinesis-efo: tf-apply ## Create the Kinesis stream and its EFO consumers (via Terraform)
 
-kinesis-put: ## Put N random records (N=10), or one record with DATA='{...}'
-	$(MAKE) -C local-run put
+generate-data: ## Put N records (up to MAX_DELAY=60 s old) every INTERVAL s (N=10, INTERVAL=5) until Ctrl-C, or ROUNDS times
+	$(MAKE) -C local-run generate
+
+read-s3: ## Show the jobs' S3 output: latest LIMIT=10 rows of TABLE=page_views|page_views_agg (default both), or SQL='...'
+	$(MAKE) -C local-run read-s3
 
 localstack-down: ## Stop and remove all LocalStack containers
 	$(MAKE) -C local-run down

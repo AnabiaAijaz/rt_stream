@@ -20,9 +20,11 @@ CREATE TEMPORARY TABLE page_views (
   webpage     STRING,
   `timestamp` BIGINT,                                -- epoch seconds
   event_time  AS TO_TIMESTAMP_LTZ(`timestamp`, 0),
-  -- Events may arrive up to 1h out of order (see scripts/gen_records.py); later ones
-  -- are dropped by the aggregation. Lower this for fresher windows, at the cost of loss.
-  WATERMARK FOR event_time AS event_time - INTERVAL '1' HOUR
+  -- A window is written 1 minute after it ends. Events more than 1 minute older
+  -- than the newest one seen are late and dropped by the aggregation; test data
+  -- is at most MAX_DELAY (default 60 s) out of order (scripts/gen_records.py).
+  -- Raise this to keep more late events, at the cost of fresher windows.
+  WATERMARK FOR event_time AS event_time - INTERVAL '1' MINUTE
 ) WITH (
   'connector'    = 'kinesis',
   'stream.arn'   = '${STREAM_ARN}',
