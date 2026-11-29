@@ -68,7 +68,7 @@ flink-image: ## Build the Flink Docker image (Flink + Kinesis connector + Parque
 flink-sql: ## Write app/build/{raw,agg}.sql for TARGET (stream ARN from Terraform)
 	$(MAKE) -C app flink-sql STREAM_ARN="$$($(MAKE) -s -C infra output NAME=stream_arn)"
 
-flink-run: flink-sql ## Submit both jobs (raw + agg) to the running Flink cluster
+flink-run: flink-sql ## Submit both jobs (raw + agg), starting the Flink cluster if needed
 	$(MAKE) -C app flink-run
 
 flink-run-raw: flink-sql ## Submit only the raw job (records to S3 as-is)
@@ -113,4 +113,4 @@ clean: ## Stop and remove Flink, LocalStack (and their data, Terraform state inc
 	$(MAKE) -C local-run clean
 	$(MAKE) -C infra clean
 	$(MAKE) test-clean
-	@echo "Cleaned up. Start again with: make tf-apply flink-start flink-run"
+	@echo "Cleaned up. Start again with: make tf-apply flink-run"

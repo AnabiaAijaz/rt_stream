@@ -64,20 +64,23 @@ flink-sql: ## Fill in app/sql/*.sql.tmpl for TARGET into app/build/ (needs STREA
 	done
 
 # Each job is submitted on its own (sql-client returns once it's running), after
-# checking the cluster has a free slot for every job being submitted. The
-# client runs in the JobManager container, which has the jobs' jars.
+# starting the cluster if it isn't up and checking it has a free slot for every
+# job being submitted. The client runs in the JobManager container, which has
+# the jobs' jars.
 flink-run:     RUN_JOBS := $(JOBS)
 flink-run-raw: RUN_JOBS := raw
 flink-run-agg: RUN_JOBS := agg
 
-flink-run: ## Submit both jobs (from flink-sql) to the running Flink cluster
+flink-run: ## Submit both jobs (from flink-sql), starting the Flink cluster if needed
 flink-run-raw: ## Submit only the raw job
 flink-run-agg: ## Submit only the aggregation job
 flink-run $(JOBS:%=flink-run-%):
 	@for job in $(RUN_JOBS); do test -f $(SQL_OUT)/$$job.sql \
 		|| { echo "No $(SQL_OUT)/$$job.sql: run make flink-sql first" >&2; exit 1; }; done
+	@curl -fsS -m 5 -o /dev/null $(FLINK_REST)/overview 2>/dev/null \
+		|| { echo "Flink isn't running at $(FLINK_REST): starting it"; $(MAKE) flink-start; }
 	@overview=$$(curl -fsS -m 5 $(FLINK_REST)/overview) \
-		|| { echo "Flink isn't reachable at $(FLINK_REST): start it with make flink-start" >&2; exit 1; }; \
+		|| { echo "Flink isn't reachable at $(FLINK_REST): see make flink-logs" >&2; exit 1; }; \
 	free=$$(echo "$$overview" | grep -o '"slots-available":[0-9]*' | cut -d: -f2); \
 	need=$(words $(RUN_JOBS)); \
 	[ "$$free" -ge "$$need" ] || { \

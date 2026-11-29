@@ -32,8 +32,7 @@ Run these from the repo root:
 
 ```sh
 make tf-apply        # start LocalStack; create the stream, EFO consumers and bucket
-make flink-start     # build the Flink image (a few minutes the first time) and start the cluster
-make flink-run       # submit both jobs
+make flink-run       # start Flink if it isn't running (building its image takes a few minutes the first time), then submit both jobs
 make generate-data   # put 10 random events every 5 s until Ctrl-C
 make read-s3         # show the newest rows the jobs wrote to S3
 ```
@@ -88,7 +87,7 @@ make clean             # all of the above, plus the images and files the project
 AWS and their Terraform state are left alone (remove them with
 `make tf-destroy TARGET=aws`). It does remove LocalStack's Terraform state. Images the
 project pulls, such as LocalStack's and Terraform's, stay cached. Start again
-with `make tf-apply flink-start flink-run`.
+with `make tf-apply flink-run`.
 
 LocalStack doesn't keep its data between restarts. After `make localstack-up`,
 run `make tf-apply` and `make flink-run` again.
