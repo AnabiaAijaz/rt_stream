@@ -93,5 +93,5 @@ flink-clean: ## Stop the local Flink cluster and delete the Flink download and b
 
 .PHONY: test
 
-test: ## Integration tests against LocalStack and the running jobs (~3 min; ARGS='-k raw')
+test: ## Integration tests against LocalStack and the running jobs (~1 min; ARGS='-k raw')
 	$(MAKE) -C tests test

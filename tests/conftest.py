@@ -30,8 +30,9 @@ FLINK_REST = os.environ.get("FLINK_REST", "http://localhost:8081")
 # pipeline.name of each job (app/sql/*.sql.tmpl)
 JOB_NAMES = {"raw": "rt-stream-raw", "agg": "rt-stream-agg"}
 
-# Output reaches S3 when a checkpoint completes (every 30 s), so allow a few
-OUTPUT_TIMEOUT = 150
+# Output reaches S3 when a checkpoint completes. The tests trigger one before
+# each look (see S3Table), so it normally shows up within seconds.
+OUTPUT_TIMEOUT = 60
 
 
 # --- Flink -------------------------------------------------------------------
@@ -39,6 +40,29 @@ OUTPUT_TIMEOUT = 150
 def flink_get(path):
     with urllib.request.urlopen(FLINK_REST + path, timeout=10) as resp:
         return json.load(resp)
+
+
+def flink_post(path, body=None):
+    req = urllib.request.Request(FLINK_REST + path, data=json.dumps(body or {}).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.load(resp)
+
+
+def checkpoint(job_id, timeout=30):
+    """Take a checkpoint of the job now and wait for it; the filesystem sinks
+    commit their files to S3 when one completes. Returns whether it did."""
+    try:
+        request_id = flink_post(f"/jobs/{job_id}/checkpoints")["request-id"]
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            result = flink_get(f"/jobs/{job_id}/checkpoints/{request_id}")
+            if result["status"]["id"] == "COMPLETED":
+                return "failure-cause" not in (result.get("operation") or {})
+            time.sleep(0.2)
+    except OSError as e:  # e.g. another checkpoint is still running: try again later
+        log.info("checkpoint of %s not taken: %s", job_id, e)
+    return False
 
 
 def running_jobs():
@@ -73,13 +97,16 @@ class S3Table:
     """Rows of one sink table (a folder of dt=... partitions of Parquet files).
 
     Only files written since `since` (epoch seconds) are read, each once.
+    Each read first checkpoints `job_id`, the job writing the table, so what
+    it has processed so far is committed.
     """
 
-    def __init__(self, s3, name, since):
-        self.s3, self.name, self.since = s3, name, since
+    def __init__(self, s3, name, job_id, since):
+        self.s3, self.name, self.job_id, self.since = s3, name, job_id, since
         self._rows = {}  # key -> rows of that file
 
     def rows(self):
+        checkpoint(self.job_id)
         paginator = self.s3.get_paginator("list_objects_v2")
         for page in paginator.paginate(Bucket=BUCKET, Prefix=f"{self.name}/"):
             for obj in page.get("Contents", []):
@@ -94,7 +121,7 @@ class S3Table:
         return [row for rows in self._rows.values() for row in rows]
 
 
-def wait_for(what, check, timeout=OUTPUT_TIMEOUT, interval=5):
+def wait_for(what, check, timeout=OUTPUT_TIMEOUT, interval=2):
     """Call check() until it returns something truthy; fail after timeout."""
     log.info("waiting up to %ss for %s", timeout, what)
     deadline = time.time() + timeout

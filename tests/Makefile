@@ -24,6 +24,6 @@ PYTEST := $(DOCKER_RUN) --network host $(TEST_AWS) -e HOME=/tmp \
 
 .PHONY: test
 
-test: ## Run the integration tests (~3 min); pass pytest options in ARGS, e.g. ARGS='-k raw'
+test: ## Run the integration tests (~1 min); pass pytest options in ARGS, e.g. ARGS='-k raw'
 	docker build -q -t $(TESTS_IMAGE) $(ROOT)/tests >/dev/null
 	$(PYTEST) $(ARGS)
