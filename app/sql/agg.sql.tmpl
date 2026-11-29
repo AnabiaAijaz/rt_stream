@@ -14,6 +14,12 @@ SET 'execution.checkpointing.interval' = '30s';
 -- Window boundaries and dt partitions are computed in UTC
 SET 'table.local-time-zone' = 'UTC';
 
+-- The watermark is the lowest across the stream's shards (and the source's
+-- subtasks), so one shard with no events would hold every window open. A shard
+-- with no events for this long is left out until it gets one again. If every
+-- shard goes quiet, the watermark still waits for the next event.
+SET 'table.exec.source.idle-timeout' = '30 s';
+
 CREATE TEMPORARY TABLE page_views (
   user_id     BIGINT,
   postcode    STRING,
