@@ -106,6 +106,7 @@ flink-restart: ## Restart the Flink cluster, e.g. after switching TARGET
 flink-logs: ## Follow the JobManager and TaskManager logs
 	$(COMPOSE) logs -f $(FLINK_SERVICES)
 
-flink-clean: ## Stop the Flink cluster and remove its image
+flink-clean: ## Stop the Flink cluster, remove its image and the generated SQL (app/build/)
 	$(MAKE) flink-stop
 	docker image rm -f $(FLINK_IMAGE)
+	rm -rf $(SQL_OUT)

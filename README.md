@@ -75,8 +75,14 @@ Each folder has its own Makefile, and `make -C <folder> help` lists its targets:
 ```sh
 make flink-stop        # stop and remove the Flink containers (running jobs stop with them)
 make localstack-down   # stop LocalStack; its streams and buckets are not kept
-make flink-clean       # also remove the Flink image
+make flink-clean       # also remove the Flink image and the generated SQL
+make clean             # all of the above, plus the images and files the project built
 ```
+
+`make clean` only removes local things, whatever the TARGET, so resources on
+AWS are left alone (remove them with `make tf-destroy TARGET=aws`). Images the
+project pulls, such as LocalStack's and Terraform's, stay cached. Start again
+with `make tf-apply flink-start flink-run`.
 
 LocalStack doesn't keep its data between restarts. After `make localstack-up`,
 run `make tf-apply` and `make flink-run` again.

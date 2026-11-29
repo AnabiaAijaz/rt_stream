@@ -22,8 +22,11 @@ PYTEST := $(DOCKER_RUN) --network host $(TEST_AWS) -e HOME=/tmp \
 
 ##@ Tests
 
-.PHONY: test
+.PHONY: test clean
 
 test: ## Run the integration tests (~1 min); pass pytest options in ARGS, e.g. ARGS='-k raw'
 	docker build -q -t $(TESTS_IMAGE) $(ROOT)/tests >/dev/null
 	$(PYTEST) $(ARGS)
+
+clean: ## Remove the tests' image
+	docker image rm -f $(TESTS_IMAGE)

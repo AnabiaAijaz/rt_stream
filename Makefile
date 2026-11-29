@@ -89,12 +89,28 @@ flink-restart: ## Restart the Flink cluster, e.g. after switching TARGET
 flink-logs: ## Follow the Flink JobManager and TaskManager logs
 	$(MAKE) -C app flink-logs
 
-flink-clean: ## Stop the Flink cluster and remove its image
+flink-clean: ## Stop the Flink cluster, remove its image and the generated SQL
 	$(MAKE) -C app flink-clean
 
 ##@ Tests (tests/)
 
-.PHONY: test
+.PHONY: test test-clean
 
 test: ## Integration tests against LocalStack and the running jobs (~1 min; ARGS='-k raw')
 	$(MAKE) -C tests test
+
+test-clean: ## Remove the tests' image
+	$(MAKE) -C tests clean
+
+##@ Everything
+
+.PHONY: clean
+
+# Local only, whatever the TARGET: AWS resources stay (use tf-destroy for them).
+# Terraform's state for LocalStack goes stale, which is harmless: the next
+# tf-apply finds the resources gone and creates them again.
+clean: ## Stop and remove Flink, LocalStack (and their data) and the images and files the project built
+	$(MAKE) flink-clean
+	$(MAKE) -C local-run clean
+	$(MAKE) test-clean
+	@echo "Cleaned up. Start again with: make tf-apply flink-start flink-run"

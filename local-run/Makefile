@@ -49,7 +49,7 @@ export SQL
 
 ##@ LocalStack
 
-.PHONY: up s3 put generate s3-download read-s3 down
+.PHONY: up s3 put generate s3-download read-s3 down clean
 
 up: ## Start LocalStack and wait until it's healthy
 	$(COMPOSE) up -d --wait localstack
@@ -120,3 +120,9 @@ read-s3: s3-download ## Show the latest LIMIT=10 rows of TABLE (default: all), o
 
 down: ## Stop and remove all LocalStack containers
 	$(COMPOSE) --profile kinesis down
+
+# LocalStack keeps nothing once stopped; the debug consumer's image is the one
+# compose built (pulled images such as LocalStack's own are kept)
+clean: ## Stop LocalStack, remove the debug consumer's image and the S3 mirror (build/)
+	$(COMPOSE) --profile kinesis down --rmi local
+	rm -rf $(ROOT)/local-run/build
