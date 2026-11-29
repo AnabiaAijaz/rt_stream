@@ -106,11 +106,11 @@ test-clean: ## Remove the tests' image
 
 .PHONY: clean
 
-# Local only, whatever the TARGET: AWS resources stay (use tf-destroy for them).
-# Terraform's state for LocalStack goes stale, which is harmless: the next
-# tf-apply finds the resources gone and creates them again.
-clean: ## Stop and remove Flink, LocalStack (and their data) and the images and files the project built
+# Local only, whatever the TARGET: AWS resources and their Terraform state stay
+# (use tf-destroy for them). LocalStack's state goes with LocalStack's data.
+clean: ## Stop and remove Flink, LocalStack (and their data, Terraform state included) and the images and files the project built
 	$(MAKE) flink-clean
 	$(MAKE) -C local-run clean
+	$(MAKE) -C infra clean
 	$(MAKE) test-clean
 	@echo "Cleaned up. Start again with: make tf-apply flink-start flink-run"

@@ -81,28 +81,41 @@ def num_restarts(job_id):
 
 # --- Kinesis -----------------------------------------------------------------
 
+def payload(rec):
+    """The bytes put for a record: dicts are sent as JSON, bytes as-is."""
+    return rec if isinstance(rec, bytes) else json.dumps(rec).encode()
+
+
 def put_records(kinesis, records):
-    """Put records (dicts are sent as JSON, bytes as-is) in order, in one call."""
-    entries = []
-    for i, rec in enumerate(records):
-        data = rec if isinstance(rec, bytes) else json.dumps(rec).encode()
-        entries.append({"Data": data, "PartitionKey": str(i)})
+    """Put records (see payload) in order, in one call."""
+    entries = [{"Data": payload(rec), "PartitionKey": str(i)} for i, rec in enumerate(records)]
     resp = kinesis.put_records(StreamName=STREAM, Records=entries)
     assert resp["FailedRecordCount"] == 0, resp
 
 
 # --- S3 output ---------------------------------------------------------------
 
+def read_parquet(body):
+    return pq.read_table(io.BytesIO(body)).to_pylist()
+
+
+def read_raw(body):
+    """Records of a raw-format file: each payload as put, ended by a newline."""
+    return [{"data": line} for line in body.split(b"\n")[:-1]]
+
+
 class S3Table:
-    """Rows of one sink table (a folder of dt=... partitions of Parquet files).
+    """Rows of one sink table (a folder of dt=... partitions of files that
+    `read` turns into rows: read_parquet or read_raw).
 
     Only files written since `since` (epoch seconds) are read, each once.
     Each read first checkpoints `job_id`, the job writing the table, so what
     it has processed so far is committed.
     """
 
-    def __init__(self, s3, name, job_id, since):
+    def __init__(self, s3, name, job_id, since, read=read_parquet):
         self.s3, self.name, self.job_id, self.since = s3, name, job_id, since
+        self.read = read
         self._rows = {}  # key -> rows of that file
 
     def rows(self):
@@ -116,8 +129,7 @@ class S3Table:
                     continue
                 body = self.s3.get_object(Bucket=BUCKET, Key=key)["Body"].read()
                 dt = key.split("/")[1].removeprefix("dt=")  # partition column
-                self._rows[key] = [dict(row, dt=dt)
-                                   for row in pq.read_table(io.BytesIO(body)).to_pylist()]
+                self._rows[key] = [dict(row, dt=dt) for row in self.read(body)]
         return [row for rows in self._rows.values() for row in rows]
 
 

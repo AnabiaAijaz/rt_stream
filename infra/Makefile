@@ -22,7 +22,7 @@ TF := $(DOCKER_RUN) --network host $(TF_DOCKER_FLAGS) $(AWS_CREDENTIALS_DOCKER) 
 
 ##@ Terraform
 
-.PHONY: init plan apply destroy output tf
+.PHONY: init plan apply destroy output tf clean
 
 init: ## terraform init
 	$(TF) init
@@ -41,3 +41,8 @@ output: ## Print one output: make output NAME=stream_arn
 
 tf: ## Run any terraform command: make tf ARGS="state list"
 	$(TF) $(ARGS)
+
+# Only the LocalStack target's state (the `default` workspace, see env/local.mk):
+# the aws workspace's, in terraform.tfstate.d/aws/, tracks real resources and stays
+clean: ## Remove the LocalStack target's Terraform state
+	rm -f $(ROOT)/infra/terraform.tfstate $(ROOT)/infra/terraform.tfstate.backup

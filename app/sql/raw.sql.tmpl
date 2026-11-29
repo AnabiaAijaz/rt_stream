@@ -1,4 +1,4 @@
--- Raw job: every page view, as-is, to S3. Runs independently of the
+-- Raw job: every Kinesis record, byte for byte, to S3. Runs independently of the
 -- aggregation job (app/sql/agg.sql.tmpl) and reads through its own EFO consumer.
 --
 -- `make flink-sql` fills in the ${...} values for the chosen TARGET and writes
@@ -13,12 +13,10 @@ SET 'execution.checkpointing.interval' = '30s';
 -- dt partitions are computed in UTC
 SET 'table.local-time-zone' = 'UTC';
 
+-- Each Kinesis record's payload, as bytes: nothing is parsed, so every record
+-- reaches S3 exactly as it was put, including ones that aren't valid JSON
 CREATE TEMPORARY TABLE page_views (
-  user_id     BIGINT,
-  postcode    STRING,
-  webpage     STRING,
-  `timestamp` BIGINT,                                -- epoch seconds
-  event_time  AS TO_TIMESTAMP_LTZ(`timestamp`, 0)
+  data BYTES
 ) WITH (
   'connector'    = 'kinesis',
   'stream.arn'   = '${STREAM_ARN}',
@@ -32,27 +30,24 @@ ${FLINK_KINESIS_AWS_OPTIONS}
   'source.efo.consumer.name' = '${RAW_CONSUMER_NAME}',
   'source.efo.lifecycle'     = 'SELF_MANAGED',       -- created by Terraform
 
-  'format'                   = 'json',
-  'json.ignore-parse-errors' = 'true'
+  'format' = 'raw'
 );
 
 -- S3 sink, partitioned by the date each record is processed (dt=YYYY-MM-DD).
--- Needs the flink-s3-fs-hadoop plugin, this TARGET's s3.* settings and the
--- Parquet format jars (all set up by the Flink image and its compose services)
+-- The raw format writes each payload unchanged, followed by a newline, so
+-- the files hold one record per line: newline-delimited JSON for the page-view
+-- events, which contain no newlines of their own.
+-- Needs the flink-s3-fs-hadoop plugin and this TARGET's s3.* settings (set up
+-- by the Flink image and its compose services)
 CREATE TEMPORARY TABLE page_views_s3 (
-  user_id     BIGINT,
-  postcode    STRING,
-  webpage     STRING,
-  `timestamp` BIGINT,
-  event_time  TIMESTAMP_LTZ(3),
-  dt          STRING
+  data BYTES,
+  dt   STRING
 ) PARTITIONED BY (dt) WITH (
   'connector' = 'filesystem',
   'path'      = 's3a://${S3_BUCKET}/page_views',
-  'format'    = 'parquet',
-  'parquet.compression' = 'SNAPPY',
+  'format'    = 'raw',
 
-  -- Parquet is a bulk format: files also roll on every checkpoint
+  -- Files roll, and are committed, on every checkpoint, and at least this often
   'sink.rolling-policy.rollover-interval' = '1 min',
   'sink.rolling-policy.check-interval'    = '30 s',
 
@@ -63,10 +58,6 @@ CREATE TEMPORARY TABLE page_views_s3 (
 
 INSERT INTO page_views_s3
 SELECT
-  user_id,
-  postcode,
-  webpage,
-  `timestamp`,
-  event_time,
+  data,
   DATE_FORMAT(CURRENT_TIMESTAMP, 'yyyy-MM-dd') AS dt
 FROM page_views;

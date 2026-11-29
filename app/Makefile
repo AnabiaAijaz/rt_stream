@@ -21,7 +21,7 @@ FLINK_SERVICES := jobmanager taskmanager
 CONTAINER_SQL_DIR := /opt/rt-stream/sql
 
 # Independent Flink SQL jobs, each with its own sink and EFO consumer:
-#   raw  every record to s3://$(S3_BUCKET)/page_views      (app/sql/raw.sql.tmpl)
+#   raw  every record, unparsed, to s3://$(S3_BUCKET)/page_views (app/sql/raw.sql.tmpl)
 #   agg  per-postcode 1-minute counts to .../page_views_agg (app/sql/agg.sql.tmpl)
 JOBS    := raw agg
 SQL_DIR := $(ROOT)/app/sql

@@ -2,12 +2,17 @@
 
 A real-time pipeline: page-view events are put on a Kinesis stream, and two
 Flink SQL jobs read them through their own Enhanced Fan-Out (EFO) consumers and
-write Parquet files to S3:
+write them to S3:
 
 | Job   | Output                         | What it writes                                     |
 |-------|--------------------------------|----------------------------------------------------|
-| `raw` | `s3://<bucket>/page_views`     | Every event as-is                                  |
-| `agg` | `s3://<bucket>/page_views_agg` | Page views per postcode per 1-minute event-time window |
+| `raw` | `s3://<bucket>/page_views`     | Every record exactly as it was put, one per line (newline-delimited JSON) |
+| `agg` | `s3://<bucket>/page_views_agg` | Page views per postcode per 1-minute event-time window (Parquet) |
+
+The `raw` job doesn't parse records: Flink's `raw` format passes each record's
+bytes through unchanged, and the sink ends each one with a newline. Malformed
+records are kept as they were sent. The `agg` job parses the JSON and skips
+records it can't read.
 
 Locally, Kinesis and S3 come from [LocalStack](https://github.com/localstack/localstack),
 and Flink runs as a JobManager and a TaskManager in Docker. The same commands
@@ -47,7 +52,7 @@ Flink's web UI is at <http://localhost:8081>, and LocalStack runs at
 | `make help` | List every target |
 | `make generate-data N=50 INTERVAL=2` | Change the batch size and interval; `ROUNDS=3` stops after 3 batches, `MAX_DELAY=60` sets how far back (s) event timestamps go |
 | `make read-s3 TABLE=page_views_agg LIMIT=20` | Show one table only |
-| `make read-s3 SQL='SELECT postcode, sum(pageviews) FROM page_views_agg GROUP BY 1'` | Run your own DuckDB query over the output |
+| `make read-s3 SQL='SELECT postcode, sum(pageviews) FROM page_views_agg GROUP BY 1'` | Run your own DuckDB query over the output. `page_views` skips lines that aren't valid JSON; the files keep them |
 | `make flink-run-raw` / `make flink-run-agg` | Submit only one job |
 | `make flink-logs` | Follow the JobManager and TaskManager logs |
 | `make test` | Run the integration tests (about 1 minute); needs both jobs running. `ARGS='-k raw'` passes options to pytest |
@@ -80,7 +85,8 @@ make clean             # all of the above, plus the images and files the project
 ```
 
 `make clean` only removes local things, whatever the TARGET, so resources on
-AWS are left alone (remove them with `make tf-destroy TARGET=aws`). Images the
+AWS and their Terraform state are left alone (remove them with
+`make tf-destroy TARGET=aws`). It does remove LocalStack's Terraform state. Images the
 project pulls, such as LocalStack's and Terraform's, stay cached. Start again
 with `make tf-apply flink-start flink-run`.
 

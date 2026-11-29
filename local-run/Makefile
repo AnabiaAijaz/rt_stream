@@ -36,6 +36,15 @@ S3_LOCAL  := $(ROOT)/local-run/build/s3
 DUCKDB_IMAGE ?= duckdb/duckdb:2.0.1
 DUCKDB := $(DOCKER_RUN) -i -e HOME=/tmp -v $(S3_LOCAL):/data:ro $(DUCKDB_IMAGE)
 
+# How DuckDB reads each table's part files (dt comes from the folder names).
+# page_views holds the records as they were put, one per line: lines that
+# aren't valid JSON are skipped here, but stay in the files.
+FILES_page_views = read_json('/data/page_views/*/part-*', format = 'newline_delimited', \
+	ignore_errors = true, hive_partitioning = true)
+FILES_page_views_agg = read_parquet('/data/page_views_agg/*/part-*', hive_partitioning = true)
+VIEW_page_views = SELECT *, to_timestamp("timestamp") AS event_time FROM $(FILES_page_views)
+VIEW_page_views_agg = SELECT * FROM $(FILES_page_views_agg)
+
 # read-s3's default queries, one set per table
 READ_page_views = \
 	SELECT dt, count(*) AS records FROM page_views GROUP BY dt ORDER BY dt; \
@@ -83,7 +92,7 @@ generate: $(NEEDS_UP) ## Put N random records every INTERVAL seconds (N=10, INTE
 
 # Part files are never changed once committed, so only new ones are downloaded;
 # local files whose object is gone (e.g. after tf-destroy) are removed
-s3-download: $(NEEDS_UP) ## Mirror the jobs' Parquet files from S3 into local-run/build/s3/ (TABLE=all)
+s3-download: $(NEEDS_UP) ## Mirror the jobs' output files from S3 into local-run/build/s3/ (TABLE=all)
 	@for t in $(TABLES); do \
 		mkdir -p $(S3_LOCAL)/$$t; \
 		listing=$$($(AWS_CLI) s3api list-objects-v2 --bucket $(S3_BUCKET) --prefix $$t/ \
@@ -104,13 +113,13 @@ s3-download: $(NEEDS_UP) ## Mirror the jobs' Parquet files from S3 into local-ru
 		echo "s3://$(S3_BUCKET)/$$t: $$(printf '%s\n' "$$keys" | grep -c .) file(s), $$new new"; \
 	done
 
-# Each table is a DuckDB view over its files (dt comes from the folder names)
+# Each table is a DuckDB view over its files (VIEW_<table>)
 read-s3: LIMIT ?= 10
 read-s3: s3-download ## Show the latest LIMIT=10 rows of TABLE (default: all), or run SQL='...'
 	@{ \
 		$(foreach t,$(TABLES), \
 			if ls $(S3_LOCAL)/$(t)/*/part-* >/dev/null 2>&1; then \
-				echo "CREATE VIEW $(t) AS SELECT * FROM read_parquet('/data/$(t)/*/part-*', hive_partitioning = true);"; \
+				echo "CREATE VIEW $(t) AS $(VIEW_$(t));"; \
 				[ -n "$$SQL" ] || printf '%s\n' ".print == $(t)" "$(READ_$(t))"; \
 			else \
 				[ -n "$$SQL" ] || echo ".print == $(t): no files yet"; \

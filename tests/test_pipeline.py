@@ -3,11 +3,12 @@
 The test input goes on the stream up front (the `sent` fixture) and the tests
 check what each job made of it:
 
-  raw   5 records                       -> page_views: every record, unchanged
+  raw   5 records                       -> page_views: every record, byte for byte
   agg   3 + 5 records for 2 postcodes,
         all in one 1-minute window      -> page_views_agg: one row per postcode
   late  1 record 10 minutes old         -> kept by the raw job, dropped by agg
-  bad   2 malformed records             -> skipped; neither job restarts
+  bad   2 malformed records             -> kept as-is by the raw job, skipped by
+                                           agg; neither job restarts
 
 Output is committed by checkpoints, which the tests trigger rather than wait
 for. What takes time is the aggregation window: it is only written once an
@@ -26,7 +27,7 @@ from datetime import datetime, timezone
 import pytest
 
 from conftest import (CONSUMERS, JOB_NAMES, STREAM, S3Table, epoch, log, num_restarts,
-                      put_records, running_jobs, wait_for)
+                      payload, put_records, read_raw, running_jobs, wait_for)
 
 # The agg job's watermark trails the newest event by this much (seconds)
 WATERMARK_DELAY = 60
@@ -42,6 +43,7 @@ class Sent:
     window: int              # start of the 1-minute window the agg records fall in
     raw: list = field(default_factory=list)
     agg_counts: dict = field(default_factory=dict)  # postcode -> records sent
+    bad: list = field(default_factory=list)         # malformed payloads (bytes)
     late: dict = None        # put by agg_rows, once the window can close
 
     def postcode(self, tag):
@@ -70,27 +72,35 @@ def sent(kinesis, jobs, restarts_at_start):
             "timestamp": first + i % (last - first + 1)}
            for pc, n in s.agg_counts.items() for i in range(n)]
 
-    bad = [b"this is not json", b'{"user_id": 1, "postcode": ']
+    # Tagged with the run, so they can be found in the raw output
+    s.bad = [f"this is not json {s.postcode('BAD')}".encode(),
+             f'{{"user_id": 1, "postcode": "{s.postcode("BAD")}'.encode()]
 
-    log.info("run %s: putting %d raw, %d agg and 2 malformed records",
-             s.run, len(s.raw), len(agg))
-    put_records(kinesis, bad + s.raw + agg)
+    log.info("run %s: putting %d raw, %d agg and %d malformed records",
+             s.run, len(s.raw), len(agg), len(s.bad))
+    put_records(kinesis, s.bad + s.raw + agg)
     return s
 
 
 @pytest.fixture(scope="module")
 def raw_table(s3, jobs, sent):
-    return S3Table(s3, "page_views", jobs["raw"], sent.since)
+    return S3Table(s3, "page_views", jobs["raw"], sent.since, read=read_raw)
+
+
+def tagged(rows, postcode):
+    """Raw rows whose payload mentions the (run-unique) postcode."""
+    return [r for r in rows if postcode.encode() in r["data"]]
 
 
 @pytest.fixture(scope="module")
 def raw_rows(sent, raw_table):
-    """The raw job's rows for this run's raw records."""
+    """The raw job's rows for this run's raw and malformed records."""
     def check():
-        rows = [r for r in raw_table.rows() if r["postcode"] == sent.postcode("RAW")]
-        return rows if len(rows) >= len(sent.raw) else None
+        rows = raw_table.rows()
+        raw, bad = tagged(rows, sent.postcode("RAW")), tagged(rows, sent.postcode("BAD"))
+        return raw + bad if len(raw) >= len(sent.raw) and len(bad) >= len(sent.bad) else None
 
-    return wait_for(f"{len(sent.raw)} rows in page_views", check)
+    return wait_for(f"{len(sent.raw) + len(sent.bad)} records in page_views", check)
 
 
 @pytest.fixture(scope="module")
@@ -145,16 +155,15 @@ def test_both_jobs_running(jobs):
 # --- Raw job -----------------------------------------------------------------
 
 def test_raw_writes_every_record_unchanged(sent, raw_rows):
-    fields = ("user_id", "postcode", "webpage", "timestamp")
-    # Compared as sorted lists, so a duplicated record fails too
-    assert sorted(tuple(r[f] for f in fields) for r in raw_rows) == \
-        sorted(tuple(rec[f] for f in fields) for rec in sent.raw)
+    # Exactly the bytes put, malformed ones included. Compared as sorted
+    # lists, so a duplicated record fails too.
+    assert sorted(r["data"] for r in raw_rows) == \
+        sorted(payload(rec) for rec in sent.raw + sent.bad)
 
     # dt is the (UTC) date the record was processed
     dates = {datetime.fromtimestamp(t, timezone.utc).date().isoformat()
              for t in (sent.t0, time.time())}
     for r in raw_rows:
-        assert epoch(r["event_time"]) == r["timestamp"], r
         assert r["dt"] in dates, r
 
 
@@ -175,10 +184,10 @@ def test_agg_drops_late_records(sent, agg_rows):
 def test_raw_keeps_late_records(sent, raw_table, agg_rows):
     # The late record is put by agg_rows
     def check():
-        return [r for r in raw_table.rows() if r["postcode"] == sent.postcode("LATE")]
+        return tagged(raw_table.rows(), sent.postcode("LATE"))
 
     late = wait_for("the late record in page_views", check)
-    assert [r["timestamp"] for r in late] == [sent.late["timestamp"]]
+    assert [r["data"] for r in late] == [payload(sent.late)]
 
 
 # --- Both --------------------------------------------------------------------
