@@ -3,12 +3,12 @@
 A real-time pipeline: page-view events are put on a Kinesis stream, and two
 Flink SQL jobs each read them by polling the stream and write them to an
 [Apache Paimon](https://paimon.apache.org) table in S3, in the warehouse at
-`s3://<bucket>/paimon`:
+`s3://<bucket>/paimon`, in its `rt_stream` database:
 
-| Job   | Output (Paimon table)    | What it writes                                     |
-|-------|--------------------------|----------------------------------------------------|
-| `raw` | `default.page_views`     | Every record exactly as it was put, as bytes (`data`), in an append-only table |
-| `agg` | `default.page_views_agg` | Page views per postcode per 1-minute event-time window, in a primary-key table whose aggregation merge engine sums `pageviews` per key |
+| Job   | Output (Paimon table)      | What it writes                                     |
+|-------|----------------------------|----------------------------------------------------|
+| `raw` | `rt_stream.page_views`     | Every record exactly as it was put, as bytes (`data`), in an append-only table |
+| `agg` | `rt_stream.page_views_agg` | Page views per postcode per 1-minute event-time window, in a primary-key table whose aggregation merge engine sums `pageviews` per key |
 
 The `raw` job doesn't parse records: Flink's `raw` format passes each record's
 bytes through unchanged. Malformed records are kept as they were sent. The
@@ -89,7 +89,7 @@ folder's targets:
   again to the windows it already has).
 - **Table definitions:** each job creates its table if it doesn't exist
   (`CREATE TABLE IF NOT EXISTS`), so a change to one only applies to a new
-  table: delete `s3://<bucket>/paimon/default.db/<table>/` (or use
+  table: delete `s3://<bucket>/paimon/rt_stream.db/<table>/` (or use
   `ALTER TABLE` for what Paimon allows), then start the job fresh.
 - **Flink, Hadoop, Paimon or connector versions:** they're set at the top of
   `app/Makefile`. `make flink-restart` rebuilds the image with them.

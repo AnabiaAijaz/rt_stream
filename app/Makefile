@@ -22,9 +22,10 @@ FLINK_SERVICES := jobmanager taskmanager
 CONTAINER_SQL_DIR := /opt/rt-stream/sql
 
 # Independent Flink SQL jobs, each polling the stream and writing to its own
-# Paimon table in the warehouse at s3://$(S3_BUCKET)/$(PAIMON_PREFIX) (common.mk):
-#   raw  every record, unparsed, to default.page_views, append-only (app/sql/raw.sql.tmpl)
-#   agg  per-postcode 1-minute counts to default.page_views_agg, whose
+# Paimon table in the warehouse at s3://$(S3_BUCKET)/$(PAIMON_PREFIX), database
+# $(PAIMON_DATABASE) (common.mk):
+#   raw  every record, unparsed, to page_views, append-only (app/sql/raw.sql.tmpl)
+#   agg  per-postcode 1-minute counts to page_views_agg, whose
 #        aggregation merge engine sums them per key (app/sql/agg.sql.tmpl)
 JOBS    := raw agg
 SQL_DIR := $(ROOT)/app/sql
@@ -42,7 +43,7 @@ $(error Unknown RESTORE '$(RESTORE)'; expected latest or none)
 endif
 
 # The only ${VARS} filled into the templates; any other $ is left alone
-SQL_VARS := $$STREAM_ARN $$AWS_REGION $$PAIMON_WAREHOUSE $$CHECKPOINT_DIR $$FLINK_KINESIS_AWS_OPTIONS
+SQL_VARS := $$STREAM_ARN $$AWS_REGION $$PAIMON_WAREHOUSE $$PAIMON_DATABASE $$CHECKPOINT_DIR $$FLINK_KINESIS_AWS_OPTIONS
 
 # Each job runs at parallelism.default (1), and jobs never share slots, so the
 # TaskManager needs one slot per job to run them all at once
@@ -74,6 +75,7 @@ flink-sql: ## Write app/build/{raw,agg}.sql for TARGET (stream ARN from Terrafor
 		|| { echo "No stream ARN from Terraform: run make tf-apply" >&2; exit 1; }; \
 	for job in $(JOBS); do \
 		STREAM_ARN="$$arn" PAIMON_WAREHOUSE='s3a://$(S3_BUCKET)/$(PAIMON_PREFIX)' \
+			PAIMON_DATABASE='$(PAIMON_DATABASE)' \
 			CHECKPOINT_DIR="s3a://$(S3_BUCKET)/$(CHECKPOINT_PREFIX)/$$job" \
 			envsubst '$(SQL_VARS)' < $(SQL_DIR)/$$job.sql.tmpl > $(SQL_OUT)/$$job.sql || exit 1; \
 		echo "Wrote $(SQL_OUT)/$$job.sql for TARGET=$(TARGET)"; \

@@ -26,6 +26,7 @@ BUCKET = os.environ["S3_BUCKET"]
 REGION = os.environ["AWS_REGION"]
 FLINK_REST = os.environ["FLINK_REST"]
 PAIMON_PREFIX = os.environ["PAIMON_PREFIX"]
+PAIMON_DATABASE = os.environ["PAIMON_DATABASE"]
 # Set for LocalStack (TARGET=local), unset for AWS
 ENDPOINT = os.environ.get("AWS_ENDPOINT_URL")
 
@@ -110,7 +111,7 @@ class PaimonTable:
 
     def rows(self):
         checkpoint(self.job_id)
-        table = self.catalog.get_table(f"default.{self.name}")
+        table = self.catalog.get_table(f"{PAIMON_DATABASE}.{self.name}")
         read = table.new_read_builder()
         return read.new_read().to_arrow(read.new_scan().plan().splits()).to_pylist()
 

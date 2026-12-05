@@ -11,7 +11,7 @@ TESTS_IMAGE := rt-stream-tests
 # mounted read-only, and nothing (bytecode, pytest cache) is written next to them.
 PYTEST := $(DOCKER_RUN) --network host $(AWS_CREDENTIALS_DOCKER) -e HOME=/tmp \
 	-e AWS_REGION -e STREAM_NAME \
-	-e S3_BUCKET=$(S3_BUCKET) -e PAIMON_PREFIX=$(PAIMON_PREFIX) -e FLINK_REST=$(FLINK_REST) \
+	-e S3_BUCKET=$(S3_BUCKET) -e PAIMON_PREFIX=$(PAIMON_PREFIX) -e PAIMON_DATABASE=$(PAIMON_DATABASE) -e FLINK_REST=$(FLINK_REST) \
 	-e PYTHONDONTWRITEBYTECODE=1 -v $(ROOT)/tests:/tests:ro -w /tests \
 	$(TESTS_IMAGE) python -m pytest -p no:cacheprovider -v
 

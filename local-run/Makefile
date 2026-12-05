@@ -19,7 +19,7 @@ PUT_RANDOM = python3 -I $(ROOT)/scripts/gen_records.py $(N) $(STREAM_NAME) $(MAX
 		[ "$$failed" = 0 ] || { echo "failed records: $$failed" >&2; exit 1; }; \
 	done
 
-# The Flink jobs' Paimon tables (in the warehouse's default database),
+# The Flink jobs' Paimon tables (in the warehouse's PAIMON_DATABASE),
 # exported here to read them
 S3_TABLES := page_views page_views_agg
 
@@ -35,7 +35,7 @@ S3_LOCAL  := $(ROOT)/local-run/build/s3
 EXPORT_IMAGE := rt-stream-paimon-export
 EXPORT_PAIMON = $(DOCKER_RUN) --network host $(AWS_CREDENTIALS_DOCKER) -e HOME=/tmp -e AWS_REGION \
 	-v $(ROOT)/scripts:/scripts:ro -v $(S3_LOCAL):/data $(EXPORT_IMAGE) \
-	python -I /scripts/export_paimon.py s3://$(S3_BUCKET)/$(PAIMON_PREFIX) /data
+	python -I /scripts/export_paimon.py s3://$(S3_BUCKET)/$(PAIMON_PREFIX) $(PAIMON_DATABASE) /data
 
 # Reads the local mirror (mounted read-only at /data); SQL comes on stdin
 DUCKDB_IMAGE ?= duckdb/duckdb:2.0.1

@@ -16,8 +16,10 @@ AWS_REGION    ?= us-east-1
 STREAM_NAME   ?= rt-stream
 SHARD_COUNT   ?= 1
 
-# The jobs' Paimon warehouse (catalog), in this folder of S3_BUCKET
-PAIMON_PREFIX := paimon
+# The jobs' Paimon warehouse (catalog), in this folder of S3_BUCKET, and the
+# database in it that holds their tables
+PAIMON_PREFIX   := paimon
+PAIMON_DATABASE := rt_stream
 
 LOCALSTACK_URL := http://localhost:4566
 

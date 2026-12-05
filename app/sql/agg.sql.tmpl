@@ -75,11 +75,14 @@ ${FLINK_KINESIS_AWS_OPTIONS}
 
 -- The Paimon warehouse in S3. Paimon reaches S3 through Flink's filesystem
 -- (the flink-s3-fs-hadoop plugin, with this TARGET's s3.* settings), like the
--- checkpoints. Its `default` database is created with it.
+-- checkpoints.
 CREATE CATALOG paimon WITH (
   'type'      = 'paimon',
   'warehouse' = '${PAIMON_WAREHOUSE}'
 );
+
+-- The jobs' tables live in their own database (both jobs create it if needed)
+CREATE DATABASE IF NOT EXISTS paimon.`${PAIMON_DATABASE}`;
 
 -- One row per postcode and window: rows written for the same key are merged
 -- by the aggregation merge engine, which adds up their pageviews (and keeps the
@@ -88,7 +91,7 @@ CREATE CATALOG paimon WITH (
 -- part of the key because Paimon needs the partition in it. (The raw job
 -- partitions by arrival date instead: it doesn't parse the event time.)
 -- One bucket per partition is plenty at this volume.
-CREATE TABLE IF NOT EXISTS paimon.`default`.page_views_agg (
+CREATE TABLE IF NOT EXISTS paimon.`${PAIMON_DATABASE}`.page_views_agg (
   postcode     STRING,
   window_start TIMESTAMP(3),
   window_end   TIMESTAMP(3),
@@ -106,7 +109,7 @@ CREATE TABLE IF NOT EXISTS paimon.`default`.page_views_agg (
 CREATE TEMPORARY VIEW page_views_on_time AS
 SELECT * FROM page_views WHERE NOT is_future;
 
-INSERT INTO paimon.`default`.page_views_agg
+INSERT INTO paimon.`${PAIMON_DATABASE}`.page_views_agg
 SELECT
   postcode,
   window_start,
