@@ -30,8 +30,8 @@ from datetime import datetime, timezone
 
 import pytest
 
-from conftest import (JOB_NAMES, STREAM, S3Table, epoch, log, num_restarts,
-                      payload, put_records, read_raw, running_jobs, wait_for)
+from conftest import (JOB_NAMES, PaimonTable, epoch, log, num_restarts, payload,
+                      put_records, running_jobs, wait_for)
 
 # The agg job's watermark trails the newest event by this much (seconds)
 WATERMARK_DELAY = 60
@@ -53,11 +53,6 @@ class Sent:
 
     def postcode(self, tag):
         return f"IT-{self.run}-{tag}"
-
-    @property
-    def since(self):
-        """Output files of this run are written after this (epoch seconds)."""
-        return self.t0 - 5
 
 
 @pytest.fixture(scope="module")
@@ -92,8 +87,8 @@ def sent(kinesis, jobs, restarts_at_start):
 
 
 @pytest.fixture(scope="module")
-def raw_table(s3, jobs, sent):
-    return S3Table(s3, "page_views", jobs["raw"], sent.since, read=read_raw)
+def raw_table(paimon, jobs):
+    return PaimonTable(paimon, "page_views", jobs["raw"])
 
 
 def tagged(rows, postcode):
@@ -113,7 +108,7 @@ def raw_rows(sent, raw_table):
 
 
 @pytest.fixture(scope="module")
-def agg_rows(kinesis, s3, jobs, sent):
+def agg_rows(kinesis, paimon, jobs, sent):
     """The agg job's rows for this run's postcodes, once their window has closed."""
     # The window closes when the watermark (newest event - delay) passes its end
     close_at = sent.window + 60 + WATERMARK_DELAY + 1
@@ -129,7 +124,7 @@ def agg_rows(kinesis, s3, jobs, sent):
                            "webpage": "www.website.com/index.html", "timestamp": now},
                           sent.late])
 
-    table = S3Table(s3, "page_views_agg", jobs["agg"], sent.since)
+    table = PaimonTable(paimon, "page_views_agg", jobs["agg"])
     wanted = set(sent.agg_counts) | {sent.postcode("LATE")}
 
     def check():

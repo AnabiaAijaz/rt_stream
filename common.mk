@@ -16,6 +16,9 @@ AWS_REGION    ?= us-east-1
 STREAM_NAME   ?= rt-stream
 SHARD_COUNT   ?= 1
 
+# The jobs' Paimon warehouse (catalog), in this folder of S3_BUCKET
+PAIMON_PREFIX := paimon
+
 LOCALSTACK_URL := http://localhost:4566
 
 # The Flink cluster's REST API and UI (the JobManager container's published port)

@@ -9,6 +9,7 @@ include ../common.mk
 FLINK_VERSION        ?= 2.2.1
 JAVA_VERSION         ?= 17
 HADOOP_VERSION       ?= 3.3.6
+PAIMON_VERSION       ?= 2.1.1
 AWS_CONNECTOR_COMMIT ?= 06f126f227b338de5ef41f96fadff4feea63a7a4
 
 FLINK_IMAGE ?= rt-stream-flink:$(FLINK_VERSION)
@@ -20,9 +21,11 @@ FLINK_SERVICES := jobmanager taskmanager
 # Where the JobManager container sees app/build/ (mounted by the compose file)
 CONTAINER_SQL_DIR := /opt/rt-stream/sql
 
-# Independent Flink SQL jobs, each polling the stream and with its own sink:
-#   raw  every record, unparsed, to s3://$(S3_BUCKET)/page_views (app/sql/raw.sql.tmpl)
-#   agg  per-postcode 1-minute counts to .../page_views_agg (app/sql/agg.sql.tmpl)
+# Independent Flink SQL jobs, each polling the stream and writing to its own
+# Paimon table in the warehouse at s3://$(S3_BUCKET)/$(PAIMON_PREFIX) (common.mk):
+#   raw  every record, unparsed, to default.page_views, append-only (app/sql/raw.sql.tmpl)
+#   agg  per-postcode 1-minute counts to default.page_views_agg, whose
+#        aggregation merge engine sums them per key (app/sql/agg.sql.tmpl)
 JOBS    := raw agg
 SQL_DIR := $(ROOT)/app/sql
 SQL_OUT := $(ROOT)/app/build
@@ -39,7 +42,7 @@ $(error Unknown RESTORE '$(RESTORE)'; expected latest or none)
 endif
 
 # The only ${VARS} filled into the templates; any other $ is left alone
-SQL_VARS := $$STREAM_ARN $$AWS_REGION $$S3_BUCKET $$CHECKPOINT_DIR $$FLINK_KINESIS_AWS_OPTIONS
+SQL_VARS := $$STREAM_ARN $$AWS_REGION $$PAIMON_WAREHOUSE $$CHECKPOINT_DIR $$FLINK_KINESIS_AWS_OPTIONS
 
 # Each job runs at parallelism.default (1), and jobs never share slots, so the
 # TaskManager needs one slot per job to run them all at once
@@ -55,11 +58,12 @@ export FLINK_IMAGE FLINK_TASK_SLOTS FLINK_S3_PROPERTIES FLINK_KINESIS_AWS_OPTION
 	flink-start flink-stop flink-restart flink-logs flink-clean
 
 # Docker's layer cache keeps rebuilds quick; changing a version rebuilds
-flink-image: ## Build the Flink image: Flink plus the Kinesis connector, Parquet jars and S3 plugin
+flink-image: ## Build the Flink image: Flink plus the Kinesis connector, Paimon and the S3 plugin
 	docker build -t $(FLINK_IMAGE) \
 		--build-arg FLINK_VERSION=$(FLINK_VERSION) \
 		--build-arg JAVA_VERSION=$(JAVA_VERSION) \
 		--build-arg HADOOP_VERSION=$(HADOOP_VERSION) \
+		--build-arg PAIMON_VERSION=$(PAIMON_VERSION) \
 		--build-arg AWS_CONNECTOR_COMMIT=$(AWS_CONNECTOR_COMMIT) \
 		$(ROOT)/app
 
@@ -69,7 +73,7 @@ flink-sql: ## Write app/build/{raw,agg}.sql for TARGET (stream ARN from Terrafor
 	@arn=$$($(MAKE) -s -C $(ROOT)/infra tf-output NAME=stream_arn) && [ -n "$$arn" ] \
 		|| { echo "No stream ARN from Terraform: run make tf-apply" >&2; exit 1; }; \
 	for job in $(JOBS); do \
-		STREAM_ARN="$$arn" S3_BUCKET='$(S3_BUCKET)' \
+		STREAM_ARN="$$arn" PAIMON_WAREHOUSE='s3a://$(S3_BUCKET)/$(PAIMON_PREFIX)' \
 			CHECKPOINT_DIR="s3a://$(S3_BUCKET)/$(CHECKPOINT_PREFIX)/$$job" \
 			envsubst '$(SQL_VARS)' < $(SQL_DIR)/$$job.sql.tmpl > $(SQL_OUT)/$$job.sql || exit 1; \
 		echo "Wrote $(SQL_OUT)/$$job.sql for TARGET=$(TARGET)"; \
@@ -86,7 +90,7 @@ flink-run-raw: RUN_JOBS := raw
 flink-run-agg: RUN_JOBS := agg
 
 flink-run: ## Submit both jobs (raw + agg) from their latest checkpoints (RESTORE=none: fresh), starting the Flink cluster if needed
-flink-run-raw: ## Submit only the raw job (records to S3 as-is)
+flink-run-raw: ## Submit only the raw job (records to Paimon as-is)
 flink-run-agg: ## Submit only the aggregation job
 flink-run $(JOBS:%=flink-run-%): flink-sql
 	@curl -fsS -m 5 -o /dev/null $(FLINK_REST)/overview 2>/dev/null \

@@ -1,7 +1,7 @@
 # Integration tests for the Flink jobs (tests/test_pipeline.py), run against the
 # pipeline as deployed: Terraform's stream and bucket (on
 # LocalStack or AWS, per TARGET) and both jobs running (make flink-run).
-# They run in a container with pytest, boto3 and pyarrow (tests/Dockerfile).
+# They run in a container with pytest, boto3 and pypaimon (tests/Dockerfile).
 
 include ../common.mk
 
@@ -11,7 +11,7 @@ TESTS_IMAGE := rt-stream-tests
 # mounted read-only, and nothing (bytecode, pytest cache) is written next to them.
 PYTEST := $(DOCKER_RUN) --network host $(AWS_CREDENTIALS_DOCKER) -e HOME=/tmp \
 	-e AWS_REGION -e STREAM_NAME \
-	-e S3_BUCKET=$(S3_BUCKET) -e FLINK_REST=$(FLINK_REST) \
+	-e S3_BUCKET=$(S3_BUCKET) -e PAIMON_PREFIX=$(PAIMON_PREFIX) -e FLINK_REST=$(FLINK_REST) \
 	-e PYTHONDONTWRITEBYTECODE=1 -v $(ROOT)/tests:/tests:ro -w /tests \
 	$(TESTS_IMAGE) python -m pytest -p no:cacheprovider -v
 

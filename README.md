@@ -1,16 +1,18 @@
 # rt-stream
 
 A real-time pipeline: page-view events are put on a Kinesis stream, and two
-Flink SQL jobs each read them by polling the stream and write them to S3:
+Flink SQL jobs each read them by polling the stream and write them to an
+[Apache Paimon](https://paimon.apache.org) table in S3, in the warehouse at
+`s3://<bucket>/paimon`:
 
-| Job   | Output                         | What it writes                                     |
-|-------|--------------------------------|----------------------------------------------------|
-| `raw` | `s3://<bucket>/page_views`     | Every record exactly as it was put, one per line (newline-delimited JSON) |
-| `agg` | `s3://<bucket>/page_views_agg` | Page views per postcode per 1-minute event-time window (Parquet) |
+| Job   | Output (Paimon table)    | What it writes                                     |
+|-------|--------------------------|----------------------------------------------------|
+| `raw` | `default.page_views`     | Every record exactly as it was put, as bytes (`data`), in an append-only table |
+| `agg` | `default.page_views_agg` | Page views per postcode per 1-minute event-time window, in a primary-key table whose aggregation merge engine sums `pageviews` per key |
 
 The `raw` job doesn't parse records: Flink's `raw` format passes each record's
-bytes through unchanged, and the sink ends each one with a newline. Malformed
-records are kept as they were sent. The `agg` job parses the JSON and skips
+bytes through unchanged. Malformed records are kept as they were sent. The
+`agg` job parses the JSON and skips
 records it can't read, and events stamped more than 10 s after Kinesis received
 them: an event from the future would otherwise push the watermark past every
 open window, and the job would drop everything after it as late.
@@ -35,12 +37,12 @@ Run these from the repo root:
 make tf-apply        # start LocalStack; create the stream and bucket
 make flink-run       # start Flink if it isn't running (building its image takes a few minutes the first time), then submit both jobs
 make generate-data   # put 10 random events every 5 s until Ctrl-C
-make read-s3         # show the newest rows the jobs wrote to S3
+make read-s3         # show the newest rows of the jobs' Paimon tables
 ```
 
-The jobs commit files to S3 on each checkpoint (every 30 s). The `agg` job
-writes a window about 1 minute after it closes, so `page_views_agg` takes a
-little longer to fill.
+The jobs commit what they've written (a Paimon snapshot) on each checkpoint
+(every 30 s). The `agg` job writes a window about 1 minute after it closes, so
+`page_views_agg` takes a little longer to fill.
 
 Checkpoints are saved in the same bucket, under `checkpoints/raw/` and
 `checkpoints/agg/`, so they outlive the jobs and the Flink cluster. Each
@@ -57,7 +59,7 @@ Flink's web UI is at <http://localhost:8081>, and LocalStack runs at
 | `make help` | List every target |
 | `make generate-data N=50 INTERVAL=2` | Change the batch size and interval; `ROUNDS=3` stops after 3 batches, `MAX_DELAY=60` sets how far back (s) event timestamps go |
 | `make read-s3 TABLE=page_views_agg LIMIT=20` | Show one table only. `TABLE=page_views` shows the records exactly as they were put on the stream |
-| `make read-s3 SQL='SELECT postcode, sum(pageviews) FROM page_views_agg GROUP BY 1'` | Run your own DuckDB query over the output. `page_views` skips lines that aren't valid JSON; the files keep them |
+| `make read-s3 SQL='SELECT postcode, sum(pageviews) FROM page_views_agg GROUP BY 1'` | Run your own DuckDB query over the output. Each table is exported from its latest snapshot (with pypaimon) to `local-run/build/s3/<table>.parquet` first. `page_views` skips records that aren't JSON objects; the table keeps them |
 | `make put DATA='not json'` | Put a single record, e.g. a malformed one |
 | `make flink-run-raw` / `make flink-run-agg` | Submit only one job |
 | `make flink-run RESTORE=none` | Start the jobs fresh, from the start of the stream, instead of from their latest checkpoints |
@@ -70,7 +72,7 @@ job SQL and starts Flink). The root Makefile just runs each target in its folder
 so `make -C <folder> <target>` works too, and `make -C <folder> help` lists a
 folder's targets:
 
-- `local-run/`: LocalStack, test data and reading S3
+- `local-run/`: LocalStack, test data and reading the Paimon tables
 - `infra/`: Terraform
 - `app/`: the Flink image, compose services and job SQL
 - `tests/`: integration tests
@@ -82,8 +84,14 @@ folder's targets:
   the old jobs first, in the UI, or with `make flink-restart`. The jobs resume
   from their checkpoints; if a change no longer fits a job's saved state, the
   job fails to start. Run `make flink-run RESTORE=none` to start it fresh: it
-  then reads the whole stream again, so it writes some output a second time.
-- **Flink, Hadoop or connector versions:** they're set at the top of
+  then reads the whole stream again, so it writes some output a second time
+  (`page_views` gets the records again, and `page_views_agg` adds the counts
+  again to the windows it already has).
+- **Table definitions:** each job creates its table if it doesn't exist
+  (`CREATE TABLE IF NOT EXISTS`), so a change to one only applies to a new
+  table: delete `s3://<bucket>/paimon/default.db/<table>/` (or use
+  `ALTER TABLE` for what Paimon allows), then start the job fresh.
+- **Flink, Hadoop, Paimon or connector versions:** they're set at the top of
   `app/Makefile`. `make flink-restart` rebuilds the image with them.
 - **Stream or bucket names:** they're set in `common.mk` and
   `env/*.mk`. You can override them on the command line, e.g.

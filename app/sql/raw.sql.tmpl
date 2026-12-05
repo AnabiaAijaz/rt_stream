@@ -1,5 +1,6 @@
--- Raw job: every Kinesis record, byte for byte, to S3. Runs independently of the
--- aggregation job (app/sql/agg.sql.tmpl), polling the stream on its own.
+-- Raw job: every Kinesis record, byte for byte, to a Paimon append-only table
+-- in S3. Runs independently of the aggregation job (app/sql/agg.sql.tmpl),
+-- polling the stream on its own.
 --
 -- `make flink-sql` fills in the ${...} values for the chosen TARGET and writes
 -- app/build/raw.sql (don't edit that).
@@ -7,7 +8,7 @@
 SET 'sql-client.execution.result-mode' = 'tableau';
 SET 'pipeline.name' = 'rt-stream-raw';
 
--- The filesystem sink only finalises files on checkpoints
+-- Paimon commits what the sink has written (a snapshot) on each checkpoint
 SET 'execution.checkpointing.interval' = '30s';
 
 -- Checkpoints are written to S3 (${CHECKPOINT_DIR}/<job id>/chk-N), so they
@@ -22,7 +23,7 @@ SET 'execution.state-recovery.claim-mode' = 'CLAIM';
 SET 'table.local-time-zone' = 'UTC';
 
 -- Each Kinesis record's payload, as bytes: nothing is parsed, so every record
--- reaches S3 exactly as it was put, including ones that aren't valid JSON
+-- reaches the table exactly as it was put, including ones that aren't valid JSON
 CREATE TEMPORARY TABLE page_views (
   data BYTES,
   -- When Kinesis received the record (ApproximateArrivalTimestamp)
@@ -47,32 +48,23 @@ ${FLINK_KINESIS_AWS_OPTIONS}
   'format' = 'raw'
 );
 
--- S3 sink, partitioned by the date Kinesis received each record (dt=YYYY-MM-DD),
--- so a record lands in the same partition however late, or how many times, it
--- is processed.
--- The raw format writes each payload unchanged, followed by a newline, so
--- the files hold one record per line: newline-delimited JSON for the page-view
--- events, which contain no newlines of their own.
--- Needs the flink-s3-fs-hadoop plugin and this TARGET's s3.* settings (set up
--- by the Flink image and its compose services)
-CREATE TEMPORARY TABLE page_views_s3 (
-  data BYTES,
-  dt   STRING
-) PARTITIONED BY (dt) WITH (
-  'connector' = 'filesystem',
-  'path'      = 's3a://${S3_BUCKET}/page_views',
-  'format'    = 'raw',
-
-  -- Files roll, and are committed, on every checkpoint, and at least this often
-  'sink.rolling-policy.rollover-interval' = '1 min',
-  'sink.rolling-policy.check-interval'    = '30 s',
-
-  'sink.partition-commit.trigger'     = 'process-time',
-  'sink.partition-commit.delay'       = '0 s',
-  'sink.partition-commit.policy.kind' = 'success-file'
+-- The Paimon warehouse in S3. Paimon reaches S3 through Flink's filesystem
+-- (the flink-s3-fs-hadoop plugin, with this TARGET's s3.* settings), like the
+-- checkpoints. Its `default` database is created with it.
+CREATE CATALOG paimon WITH (
+  'type'      = 'paimon',
+  'warehouse' = '${PAIMON_WAREHOUSE}'
 );
 
-INSERT INTO page_views_s3
+-- Append-only (no primary key): every record is kept as a new row. Partitioned
+-- by the date Kinesis received each record (dt=YYYY-MM-DD), so a record lands
+-- in the same partition however late it is processed.
+CREATE TABLE IF NOT EXISTS paimon.`default`.page_views (
+  data BYTES,
+  dt   STRING
+) PARTITIONED BY (dt);
+
+INSERT INTO paimon.`default`.page_views
 SELECT
   data,
   DATE_FORMAT(arrival_time, 'yyyy-MM-dd') AS dt

@@ -3,10 +3,9 @@
 The tests run against the pipeline as deployed: the Kinesis stream and the
 bucket (make tf-apply), and both Flink jobs running on the local cluster (make
 flink-run). They put records tagged with postcodes unique to the run and look
-for them in the jobs' S3 output, so other data on the stream doesn't disturb
-them. Settings come from the environment (see tests/Makefile).
+for them in the jobs' Paimon tables, so other data on the stream doesn't
+disturb them. Settings come from the environment (see tests/Makefile).
 """
-import io
 import json
 import logging
 import os
@@ -15,22 +14,26 @@ import urllib.request
 from datetime import timezone
 
 import boto3
-import pyarrow.parquet as pq
 import pytest
+from pypaimon import CatalogFactory
 
 log = logging.getLogger("it")
 logging.getLogger("botocore").setLevel(logging.WARNING)  # no "Found credentials..."
+logging.getLogger("pypaimon").setLevel(logging.WARNING)  # no "scan plan completed"
 
 STREAM = os.environ["STREAM_NAME"]
 BUCKET = os.environ["S3_BUCKET"]
 REGION = os.environ["AWS_REGION"]
 FLINK_REST = os.environ["FLINK_REST"]
+PAIMON_PREFIX = os.environ["PAIMON_PREFIX"]
+# Set for LocalStack (TARGET=local), unset for AWS
+ENDPOINT = os.environ.get("AWS_ENDPOINT_URL")
 
 # pipeline.name of each job (app/sql/*.sql.tmpl)
 JOB_NAMES = {"raw": "rt-stream-raw", "agg": "rt-stream-agg"}
 
-# Output reaches S3 when a checkpoint completes. The tests trigger one before
-# each look (see S3Table), so it normally shows up within seconds.
+# Output is committed to the tables when a checkpoint completes. The tests trigger one before
+# each look (see PaimonTable), so it normally shows up within seconds.
 OUTPUT_TIMEOUT = 60
 
 
@@ -49,8 +52,8 @@ def flink_post(path, body=None):
 
 
 def checkpoint(job_id, timeout=30):
-    """Take a checkpoint of the job now and wait for it; the filesystem sinks
-    commit their files to S3 when one completes. Returns whether it did."""
+    """Take a checkpoint of the job now and wait for it; the Paimon sinks
+    commit what they have written when one completes. Returns whether it did."""
     try:
         request_id = flink_post(f"/jobs/{job_id}/checkpoints")["request-id"]
         deadline = time.time() + timeout
@@ -92,44 +95,24 @@ def put_records(kinesis, records):
     assert resp["FailedRecordCount"] == 0, resp
 
 
-# --- S3 output ---------------------------------------------------------------
+# --- Paimon output -----------------------------------------------------------
 
-def read_parquet(body):
-    return pq.read_table(io.BytesIO(body)).to_pylist()
+class PaimonTable:
+    """Rows of one of the jobs' Paimon tables, as of its latest snapshot (for
+    page_views_agg, merged per key by its aggregation merge engine).
 
-
-def read_raw(body):
-    """Records of a raw-format file: each payload as put, ended by a newline."""
-    return [{"data": line} for line in body.split(b"\n")[:-1]]
-
-
-class S3Table:
-    """Rows of one sink table (a folder of dt=... partitions of files that
-    `read` turns into rows: read_parquet or read_raw).
-
-    Only files written since `since` (epoch seconds) are read, each once.
     Each read first checkpoints `job_id`, the job writing the table, so what
     it has processed so far is committed.
     """
 
-    def __init__(self, s3, name, job_id, since, read=read_parquet):
-        self.s3, self.name, self.job_id, self.since = s3, name, job_id, since
-        self.read = read
-        self._rows = {}  # key -> rows of that file
+    def __init__(self, catalog, name, job_id):
+        self.catalog, self.name, self.job_id = catalog, name, job_id
 
     def rows(self):
         checkpoint(self.job_id)
-        paginator = self.s3.get_paginator("list_objects_v2")
-        for page in paginator.paginate(Bucket=BUCKET, Prefix=f"{self.name}/"):
-            for obj in page.get("Contents", []):
-                key = obj["Key"]
-                if ("/part-" not in key or key in self._rows
-                        or obj["LastModified"].timestamp() < self.since):
-                    continue
-                body = self.s3.get_object(Bucket=BUCKET, Key=key)["Body"].read()
-                dt = key.split("/")[1].removeprefix("dt=")  # partition column
-                self._rows[key] = [dict(row, dt=dt) for row in self.read(body)]
-        return [row for rows in self._rows.values() for row in rows]
+        table = self.catalog.get_table(f"default.{self.name}")
+        read = table.new_read_builder()
+        return read.new_read().to_arrow(read.new_scan().plan().splits()).to_pylist()
 
 
 def wait_for(what, check, timeout=OUTPUT_TIMEOUT, interval=2):
@@ -146,7 +129,7 @@ def wait_for(what, check, timeout=OUTPUT_TIMEOUT, interval=2):
 
 
 def epoch(ts):
-    """Epoch seconds of a timestamp read from Parquet (naive values are UTC)."""
+    """Epoch seconds of a timestamp read from a table (naive values are UTC)."""
     if ts.tzinfo is None:
         ts = ts.replace(tzinfo=timezone.utc)
     return ts.timestamp()
@@ -160,8 +143,12 @@ def kinesis():
 
 
 @pytest.fixture(scope="session")
-def s3():
-    return boto3.client("s3", region_name=REGION)
+def paimon():
+    """The jobs' Paimon warehouse. Credentials come from the environment."""
+    options = {"warehouse": f"s3://{BUCKET}/{PAIMON_PREFIX}", "s3.region": REGION}
+    if ENDPOINT:
+        options.update({"s3.endpoint": ENDPOINT, "s3.path.style.access": "true"})
+    return CatalogFactory.create(options)
 
 
 @pytest.fixture(scope="session")

@@ -1,6 +1,7 @@
--- Aggregation job: page views per postcode per 1-minute event-time window, to
--- S3. Runs independently of the raw job (app/sql/raw.sql.tmpl), polling the
--- stream on its own.
+-- Aggregation job: page views per postcode per 1-minute event-time window, to a
+-- Paimon table in S3 whose aggregation merge engine sums them per key. Runs
+-- independently of the raw job (app/sql/raw.sql.tmpl), polling the stream on
+-- its own.
 --
 -- `make flink-sql` fills in the ${...} values for the chosen TARGET and writes
 -- app/build/agg.sql (don't edit that).
@@ -8,7 +9,7 @@
 SET 'sql-client.execution.result-mode' = 'tableau';
 SET 'pipeline.name' = 'rt-stream-agg';
 
--- The filesystem sink only finalises files on checkpoints
+-- Paimon commits what the sink has written (a snapshot) on each checkpoint
 SET 'execution.checkpointing.interval' = '30s';
 
 -- Checkpoints are written to S3 (${CHECKPOINT_DIR}/<job id>/chk-N), so they
@@ -72,31 +73,32 @@ ${FLINK_KINESIS_AWS_OPTIONS}
   'json.ignore-parse-errors' = 'true'
 );
 
--- S3 sink, partitioned by the date each window starts (dt=YYYY-MM-DD), so a
--- window lands in the same partition however late, or how many times, it is
--- processed, and a day's partition holds exactly that day's windows. (The raw
--- job partitions by arrival date instead: it doesn't parse the event time.)
--- Needs the flink-s3-fs-hadoop plugin, this TARGET's s3.* settings and the
--- Parquet format jars (all set up by the Flink image and its compose services)
-CREATE TEMPORARY TABLE page_views_agg_s3 (
+-- The Paimon warehouse in S3. Paimon reaches S3 through Flink's filesystem
+-- (the flink-s3-fs-hadoop plugin, with this TARGET's s3.* settings), like the
+-- checkpoints. Its `default` database is created with it.
+CREATE CATALOG paimon WITH (
+  'type'      = 'paimon',
+  'warehouse' = '${PAIMON_WAREHOUSE}'
+);
+
+-- One row per postcode and window: rows written for the same key are merged
+-- by the aggregation merge engine, which adds up their pageviews (and keeps the
+-- latest window_end). Partitioned by the date each window starts
+-- (dt=YYYY-MM-DD), so a day's partition holds exactly that day's windows; dt is
+-- part of the key because Paimon needs the partition in it. (The raw job
+-- partitions by arrival date instead: it doesn't parse the event time.)
+-- One bucket per partition is plenty at this volume.
+CREATE TABLE IF NOT EXISTS paimon.`default`.page_views_agg (
   postcode     STRING,
   window_start TIMESTAMP(3),
   window_end   TIMESTAMP(3),
   pageviews    BIGINT,
-  dt           STRING
+  dt           STRING,
+  PRIMARY KEY (postcode, window_start, dt) NOT ENFORCED
 ) PARTITIONED BY (dt) WITH (
-  'connector' = 'filesystem',
-  'path'      = 's3a://${S3_BUCKET}/page_views_agg',
-  'format'    = 'parquet',
-  'parquet.compression' = 'SNAPPY',
-
-  -- Parquet is a bulk format: files also roll on every checkpoint
-  'sink.rolling-policy.rollover-interval' = '1 min',
-  'sink.rolling-policy.check-interval'    = '30 s',
-
-  'sink.partition-commit.trigger'     = 'process-time',
-  'sink.partition-commit.delay'       = '0 s',
-  'sink.partition-commit.policy.kind' = 'success-file'
+  'merge-engine'                        = 'aggregation',
+  'fields.pageviews.aggregate-function' = 'sum',
+  'bucket'                              = '1'
 );
 
 -- Future events are left out of the counts too: their windows would wait in
@@ -104,7 +106,7 @@ CREATE TEMPORARY TABLE page_views_agg_s3 (
 CREATE TEMPORARY VIEW page_views_on_time AS
 SELECT * FROM page_views WHERE NOT is_future;
 
-INSERT INTO page_views_agg_s3
+INSERT INTO paimon.`default`.page_views_agg
 SELECT
   postcode,
   window_start,

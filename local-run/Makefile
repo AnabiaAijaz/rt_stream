@@ -1,6 +1,6 @@
 # LocalStack (Kinesis + S3) for running the pipeline locally, plus test-data
 # helpers. `put`, `generate-data` and `read-s3` work against any TARGET (they
-# use its AWS_CLI); they only start LocalStack when the target uses it.
+# use its AWS settings); they only start LocalStack when the target uses it.
 
 include ../common.mk
 
@@ -19,7 +19,8 @@ PUT_RANDOM = python3 -I $(ROOT)/scripts/gen_records.py $(N) $(STREAM_NAME) $(MAX
 		[ "$$failed" = 0 ] || { echo "failed records: $$failed" >&2; exit 1; }; \
 	done
 
-# What the Flink jobs write (folders in the bucket), mirrored here to read them
+# The Flink jobs' Paimon tables (in the warehouse's default database),
+# exported here to read them
 S3_TABLES := page_views page_views_agg
 
 # TABLE=<one of S3_TABLES> limits s3-download and read-s3 to that table
@@ -29,18 +30,26 @@ $(error Unknown TABLE '$(TABLE)'; expected one of: $(S3_TABLES))
 endif
 S3_LOCAL  := $(ROOT)/local-run/build/s3
 
+# Exports Paimon tables to $(S3_LOCAL)/<table>.parquet (scripts/export_paimon.py),
+# in an image with pypaimon (local-run/Dockerfile)
+EXPORT_IMAGE := rt-stream-paimon-export
+EXPORT_PAIMON = $(DOCKER_RUN) --network host $(AWS_CREDENTIALS_DOCKER) -e HOME=/tmp -e AWS_REGION \
+	-v $(ROOT)/scripts:/scripts:ro -v $(S3_LOCAL):/data $(EXPORT_IMAGE) \
+	python -I /scripts/export_paimon.py s3://$(S3_BUCKET)/$(PAIMON_PREFIX) /data
+
 # Reads the local mirror (mounted read-only at /data); SQL comes on stdin
 DUCKDB_IMAGE ?= duckdb/duckdb:2.0.1
 DUCKDB := $(DOCKER_RUN) -i -e HOME=/tmp -v $(S3_LOCAL):/data:ro $(DUCKDB_IMAGE)
 
-# How DuckDB reads each table's part files (dt comes from the folder names).
-# page_views holds the records as they were put, one per line: lines that
-# aren't valid JSON are skipped here, but stay in the files.
-FILES_page_views = read_json('/data/page_views/*/part-*', format = 'newline_delimited', \
-	ignore_errors = true, hive_partitioning = true)
-FILES_page_views_agg = read_parquet('/data/page_views_agg/*/part-*', hive_partitioning = true)
-VIEW_page_views = SELECT *, to_timestamp("timestamp") AS event_time FROM $(FILES_page_views)
-VIEW_page_views_agg = SELECT * FROM $(FILES_page_views_agg)
+# How DuckDB reads each exported table. page_views holds the records as they
+# were put, as bytes (data): they're parsed here, and the ones that aren't JSON
+# objects are skipped, but stay in the table.
+PAGE_VIEW_JSON := {"user_id": "BIGINT", "postcode": "VARCHAR", "webpage": "VARCHAR", "timestamp": "BIGINT"}
+VIEW_page_views = SELECT r.*, dt, to_timestamp(r."timestamp") AS event_time FROM ( \
+	SELECT json_transform(record, '$(PAGE_VIEW_JSON)') AS r, dt \
+	FROM (SELECT decode(data) AS record, dt FROM read_parquet('/data/page_views.parquet')) \
+	WHERE CASE WHEN json_valid(record) THEN json_type(record) = 'OBJECT' ELSE false END)
+VIEW_page_views_agg = SELECT * FROM read_parquet('/data/page_views_agg.parquet')
 
 # read-s3's default queries, one set per table
 READ_page_views = \
@@ -50,8 +59,8 @@ READ_page_views_agg = \
 	SELECT dt, count(*) AS windows, sum(pageviews) AS pageviews FROM page_views_agg GROUP BY dt ORDER BY dt; \
 	SELECT * FROM page_views_agg ORDER BY window_start DESC, postcode LIMIT $(LIMIT);
 
-# Read from the environment, so quotes in it need no escaping for make
-export SQL
+# Read from the environment, so quotes in them need no escaping for make or the shell
+export SQL $(S3_TABLES:%=VIEW_%)
 
 ##@ LocalStack (local-run/)
 
@@ -77,28 +86,23 @@ generate-data: $(LOCALSTACK) ## Put N records (up to MAX_DELAY=60 s old) every I
 		[ $(ROUNDS) -ne 0 ] && [ $$i -ge $(ROUNDS) ] || sleep $(INTERVAL); \
 	done
 
-# Only new part files are downloaded (they never change once committed), and
-# local ones whose object is gone (e.g. after tf-destroy) are removed. The
-# mirror is created first: Docker would create a missing mount as root.
-s3-download: AWS_CLI_FLAGS = -v $(S3_LOCAL):/data
-s3-download: $(LOCALSTACK) ## Mirror the jobs' output files from S3 into local-run/build/s3/ (TABLE=all)
+# Each table is exported whole, as of its latest Paimon snapshot. The export
+# folder is created first: Docker would create a missing mount as root.
+s3-download: $(LOCALSTACK) ## Export the jobs' Paimon tables from S3 to local-run/build/s3/<table>.parquet (TABLE=all)
+	@docker build -q -t $(EXPORT_IMAGE) $(ROOT)/local-run >/dev/null
 	@mkdir -p $(S3_LOCAL)
-	@for t in $(TABLES); do \
-		$(AWS_CLI) s3 sync s3://$(S3_BUCKET)/$$t /data/$$t --delete --only-show-errors \
-			--exclude '*' --include '*/part-*' </dev/null || exit 1; \
-		echo "s3://$(S3_BUCKET)/$$t: $$(find $(S3_LOCAL)/$$t -name 'part-*' 2>/dev/null | wc -l) file(s)"; \
-	done
+	@$(EXPORT_PAIMON) $(TABLES)
 
-# Each table is a DuckDB view over its files (VIEW_<table>)
+# Each table is a DuckDB view over its export (VIEW_<table>)
 read-s3: LIMIT ?= 10
 read-s3: s3-download ## Show the jobs' S3 output: latest LIMIT=10 rows of TABLE=page_views|page_views_agg (default both), or SQL='...'
 	@{ \
 		$(foreach t,$(TABLES), \
-			if ls $(S3_LOCAL)/$(t)/*/part-* >/dev/null 2>&1; then \
-				echo "CREATE VIEW $(t) AS $(VIEW_$(t));"; \
+			if [ -f $(S3_LOCAL)/$(t).parquet ]; then \
+				echo "CREATE VIEW $(t) AS $${VIEW_$(t)};"; \
 				[ -n "$$SQL" ] || printf '%s\n' ".print == $(t)" "$(READ_$(t))"; \
 			else \
-				[ -n "$$SQL" ] || echo ".print == $(t): no files yet"; \
+				[ -n "$$SQL" ] || echo ".print == $(t): no table yet"; \
 			fi;) \
 		[ -z "$$SQL" ] || printf '%s\n' "$$SQL"; \
 	} | $(DUCKDB)
@@ -107,5 +111,6 @@ localstack-down: ## Stop and remove the LocalStack container
 	$(COMPOSE) down
 
 # LocalStack keeps nothing once stopped
-localstack-clean: localstack-down ## Stop LocalStack and remove the S3 mirror (local-run/build/)
+localstack-clean: localstack-down ## Stop LocalStack and remove the table exports (local-run/build/) and the export image
 	rm -rf $(ROOT)/local-run/build
+	docker image rm -f $(EXPORT_IMAGE)

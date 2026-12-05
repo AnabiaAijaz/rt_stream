@@ -11,10 +11,12 @@ ARG FLINK_VERSION
 ARG JAVA_VERSION
 
 # --- Kinesis connector, built from flink-connector-aws at a pinned commit, and
-# the Parquet format jars from Maven Central (checksums verified by Maven) ---
+# Paimon (with the Hadoop jars it needs) from Maven Central (checksums verified
+# by Maven) ---
 FROM maven:3.9-eclipse-temurin-${JAVA_VERSION} AS jars
 ARG FLINK_VERSION
 ARG HADOOP_VERSION
+ARG PAIMON_VERSION
 ARG AWS_CONNECTOR_COMMIT
 ARG AWS_CONNECTOR_REPO=https://github.com/apache/flink-connector-aws.git
 
@@ -39,11 +41,14 @@ RUN --mount=type=cache,target=/root/.m2 \
     && rm -f /jars/*-sources.jar /jars/*-tests.jar /jars/*-test-sources.jar \
     && mv /jars/flink-sql-connector-aws-kinesis-streams-*.jar /jars/flink-sql-connector-aws-kinesis-streams.jar
 
-# From outside /src: in the connector's project, Maven would copy once per module
+# From outside /src: in the connector's project, Maven would copy once per module.
+# Paimon's jar is built per Flink minor version (paimon-flink-2.2 for 2.2.x).
+# It writes to S3 through Flink's own filesystem (the plugin below), so it
+# needs no S3 settings of its own.
 WORKDIR /tmp
 RUN --mount=type=cache,target=/root/.m2 \
     for artifact in \
-        org.apache.flink:flink-sql-parquet:"$FLINK_VERSION" \
+        org.apache.paimon:paimon-flink-"${FLINK_VERSION%.*}":"$PAIMON_VERSION" \
         org.apache.hadoop:hadoop-client-api:"$HADOOP_VERSION" \
         org.apache.hadoop:hadoop-client-runtime:"$HADOOP_VERSION"; \
     do \
