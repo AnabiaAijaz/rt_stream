@@ -2,8 +2,7 @@
 containing N random page-view events.
 
 Each event's timestamp is up to MAX_DELAY seconds in the past (default 60), so
-events arrive out of order by up to that much. Keep it within the aggregation
-job's watermark delay (app/sql/agg.sql.tmpl), or late events are dropped there.
+events arrive out of order by up to that much.
 
 Usage: python3 gen_records.py N STREAM_NAME [MAX_DELAY]
 """

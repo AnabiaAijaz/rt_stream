@@ -14,8 +14,9 @@ The `raw` job doesn't parse records: Flink's `raw` format passes each record's
 bytes through unchanged. Malformed records are kept as they were sent. The
 `agg` job parses the JSON and skips
 records it can't read, and events stamped more than 10 s after Kinesis received
-them: an event from the future would otherwise push the watermark past every
-open window, and the job would drop everything after it as late.
+them (from the future). It uses no watermark: it writes a count of 1 for each
+event to the event's window, and the merge engine adds them up, so a late event
+still counts in its window.
 
 Locally, Kinesis and S3 come from [LocalStack](https://github.com/localstack/localstack),
 and Flink runs as a JobManager and a TaskManager in Docker. The same commands
@@ -41,8 +42,8 @@ make read-s3         # show the newest rows of the jobs' Paimon tables
 ```
 
 The jobs commit what they've written (a Paimon snapshot) on each checkpoint
-(every 30 s). The `agg` job writes a window about 1 minute after it closes, so
-`page_views_agg` takes a little longer to fill.
+(every 30 s). A window's count in `page_views_agg` grows with each checkpoint
+as its events arrive.
 
 Checkpoints are saved in the same bucket, under `checkpoints/raw/` and
 `checkpoints/agg/`, so they outlive the jobs and the Flink cluster. Each

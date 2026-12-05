@@ -23,14 +23,6 @@ SET 'execution.state-recovery.claim-mode' = 'CLAIM';
 -- Window boundaries and dt partitions are computed in UTC
 SET 'table.local-time-zone' = 'UTC';
 
--- The watermark is computed after the source, not per shard: each source
--- subtask's follows the newest event across all the shards it reads, and the
--- job's is the lowest across subtasks, so a subtask with no events would hold
--- every window open. One with no events for this long is left out until it
--- gets one again. If every subtask goes quiet, the watermark waits for the
--- next event.
-SET 'table.exec.source.idle-timeout' = '30 s';
-
 CREATE TEMPORARY TABLE page_views (
   user_id     BIGINT,
   postcode    STRING,
@@ -42,16 +34,7 @@ CREATE TEMPORARY TABLE page_views (
   -- An event stamped more than 10 s after it reached Kinesis (a skewed clock,
   -- milliseconds sent as seconds) is from the future. Measured against the
   -- arrival time, not the clock, so a replay decides the same way.
-  is_future AS TO_TIMESTAMP_LTZ(`timestamp`, 0) > arrival_time + INTERVAL '10' SECOND,
-  -- A window is written 1 minute after it ends. Events more than 1 minute older
-  -- than the newest one seen are late and dropped by the aggregation; test data
-  -- is at most MAX_DELAY (default 60 s) out of order (scripts/gen_records.py).
-  -- Raise this to keep more late events, at the cost of fresher windows.
-  -- Future events don't move the watermark (NULL leaves it where it is): one
-  -- would push it past every open window and make all later events late.
-  WATERMARK FOR event_time AS
-    CASE WHEN is_future THEN CAST(NULL AS TIMESTAMP_LTZ(3))
-         ELSE event_time - INTERVAL '1' MINUTE END
+  is_future AS TO_TIMESTAMP_LTZ(`timestamp`, 0) > arrival_time + INTERVAL '10' SECOND
 ) WITH (
   'connector'    = 'kinesis',
   'stream.arn'   = '${STREAM_ARN}',
@@ -84,13 +67,16 @@ CREATE CATALOG paimon WITH (
 -- The jobs' tables live in their own database (both jobs create it if needed)
 CREATE DATABASE IF NOT EXISTS paimon.`${PAIMON_DATABASE}`;
 
--- One row per postcode and window: rows written for the same key are merged
--- by the aggregation merge engine, which adds up their pageviews (and keeps the
--- latest window_end). Partitioned by the date each window starts
--- (dt=YYYY-MM-DD), so a day's partition holds exactly that day's windows; dt is
--- part of the key because Paimon needs the partition in it. (The raw job
--- partitions by arrival date instead: it doesn't parse the event time.)
--- One bucket per partition is plenty at this volume.
+-- One row per postcode and window: the job writes a row with pageviews = 1 for
+-- every event, and the aggregation merge engine adds up the rows written for
+-- the same key (keeping the latest window_end). So there's no watermark and no
+-- window state in Flink: a window's count is updated on each checkpoint, and an
+-- event counts in its window however late it arrives.
+-- Partitioned by the date each window starts (dt=YYYY-MM-DD), so a day's
+-- partition holds exactly that day's windows; dt is part of the key because
+-- Paimon needs the partition in it. (The raw job partitions by arrival date
+-- instead: it doesn't parse the event time.) One bucket per partition is
+-- plenty at this volume.
 CREATE TABLE IF NOT EXISTS paimon.`${PAIMON_DATABASE}`.page_views_agg (
   postcode     STRING,
   window_start TIMESTAMP(3),
@@ -104,19 +90,18 @@ CREATE TABLE IF NOT EXISTS paimon.`${PAIMON_DATABASE}`.page_views_agg (
   'bucket'                              = '1'
 );
 
--- Future events are left out of the counts too: their windows would wait in
--- state until the clock caught up with them
-CREATE TEMPORARY VIEW page_views_on_time AS
-SELECT * FROM page_views WHERE NOT is_future;
-
+-- Events from the future are left out: a skewed clock would count them in
+-- windows that haven't happened yet. Records without a timestamp (is_future
+-- is then NULL) are left out too.
 INSERT INTO paimon.`${PAIMON_DATABASE}`.page_views_agg
 SELECT
   postcode,
   window_start,
-  window_end,
-  COUNT(*) AS pageviews,
+  window_start + INTERVAL '1' MINUTE AS window_end,
+  CAST(1 AS BIGINT) AS pageviews,
   DATE_FORMAT(window_start, 'yyyy-MM-dd') AS dt
-FROM TABLE(
-  TUMBLE(TABLE page_views_on_time, DESCRIPTOR(event_time), INTERVAL '1' MINUTE)
-)
-GROUP BY postcode, window_start, window_end;
+FROM (
+  SELECT postcode, FLOOR(CAST(event_time AS TIMESTAMP(3)) TO MINUTE) AS window_start
+  FROM page_views
+  WHERE NOT is_future
+);

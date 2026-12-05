@@ -7,8 +7,7 @@ include ../common.mk
 COMPOSE := docker compose
 
 # How far back (seconds) random records' timestamps go, i.e. how out of order
-# they arrive. Keep it within the agg job's watermark delay (1 minute), or the
-# job drops the late ones.
+# they arrive
 MAX_DELAY ?= 60
 
 # Puts N random records: gen_records.py prints one put-records batch per line

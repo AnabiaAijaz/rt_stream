@@ -6,20 +6,17 @@ check what each job made of it:
   raw   5 records                       -> page_views: every record, byte for byte
   agg   3 + 5 records for 2 postcodes,
         all in one 1-minute window      -> page_views_agg: one row per postcode
-  late  1 record 10 minutes old         -> kept by the raw job, dropped by agg
-  future 1 record an hour ahead, put
-         before the agg records         -> kept by the raw job; agg doesn't let it
-                                           move the watermark, or the agg records
-                                           after it would be late and dropped
+                                           with its count
+  late  1 record 10 minutes old         -> kept by the raw job, counted by agg in
+                                           its own window
+  future 1 record an hour ahead         -> kept by the raw job, skipped by agg
   bad   2 malformed records             -> kept as-is by the raw job, skipped by
                                            agg; neither job restarts
 
 Output is committed by checkpoints, which the tests trigger rather than wait
-for. What takes time is the aggregation window: it is only written once an
-event 1 minute (the watermark delay) past its end arrives, and the agg job
-won't let a future event move the watermark (see `future`), so the test waits
-for the clock to get there (10-70 s). The window is the one that started up to 50 s before the run, as
-early as it can be while its records stay newer than the watermark.
+for. The agg job has no watermark: it writes a count of 1 per event, and the
+table's aggregation merge engine adds them up per postcode and window, so a
+window's count is complete once all its events are committed.
 
 Assumes one shard (the default), so the jobs read records in the order sent.
 """
@@ -33,12 +30,6 @@ import pytest
 from conftest import (JOB_NAMES, PaimonTable, epoch, log, num_restarts, payload,
                       put_records, running_jobs, wait_for)
 
-# The agg job's watermark trails the newest event by this much (seconds)
-WATERMARK_DELAY = 60
-# Test events are at most this old when put, so they stay on time even if the
-# watermark is already as far as it can get (now - WATERMARK_DELAY)
-MAX_AGE = 50
-
 
 @dataclass
 class Sent:
@@ -48,8 +39,8 @@ class Sent:
     raw: list = field(default_factory=list)
     agg_counts: dict = field(default_factory=dict)  # postcode -> records sent
     bad: list = field(default_factory=list)         # malformed payloads (bytes)
-    future: dict = None      # an hour ahead, put before the agg records
-    late: dict = None        # put by agg_rows, once the window can close
+    future: dict = None      # an hour ahead
+    late: dict = None        # 10 minutes old
 
     def postcode(self, tag):
         return f"IT-{self.run}-{tag}"
@@ -58,21 +49,21 @@ class Sent:
 @pytest.fixture(scope="module")
 def sent(kinesis, jobs, restarts_at_start):
     t0 = int(time.time())
-    window = (t0 - MAX_AGE) // 60 * 60
+    window = t0 // 60 * 60 - 60  # the last full minute, so every event is in the past
     s = Sent(run=uuid.uuid4().hex[:6].upper(), t0=t0, window=window)
 
     s.raw = [{"user_id": 100 + i, "postcode": s.postcode("RAW"),
               "webpage": f"www.website.com/it-{i}.html", "timestamp": t0 - i}
              for i in range(5)]
 
-    # Timestamps in the window, and no more than MAX_AGE old
-    first, last = max(window, t0 - MAX_AGE), min(window + 59, t0)
+    # Spread over the window
     s.agg_counts = {s.postcode("A"): 3, s.postcode("B"): 5}
     agg = [{"user_id": 200 + i, "postcode": pc, "webpage": "www.website.com/index.html",
-            "timestamp": first + i % (last - first + 1)}
+            "timestamp": window + i * 7}
            for pc, n in s.agg_counts.items() for i in range(n)]
 
-    # If this moved the watermark, every agg record after it would be late
+    s.late = {"user_id": 300, "postcode": s.postcode("LATE"),
+              "webpage": "www.website.com/late.html", "timestamp": t0 - 600}
     s.future = {"user_id": 400, "postcode": s.postcode("FUTURE"),
                 "webpage": "www.website.com/future.html", "timestamp": t0 + 3600}
 
@@ -80,9 +71,9 @@ def sent(kinesis, jobs, restarts_at_start):
     s.bad = [f"this is not json {s.postcode('BAD')}".encode(),
              f'{{"user_id": 1, "postcode": "{s.postcode("BAD")}'.encode()]
 
-    log.info("run %s: putting %d raw, 1 future, %d agg and %d malformed records",
+    log.info("run %s: putting %d raw, %d agg, 1 late, 1 future and %d malformed records",
              s.run, len(s.raw), len(agg), len(s.bad))
-    put_records(kinesis, s.bad + s.raw + [s.future] + agg)
+    put_records(kinesis, s.bad + s.raw + agg + [s.late, s.future])
     return s
 
 
@@ -108,36 +99,19 @@ def raw_rows(sent, raw_table):
 
 
 @pytest.fixture(scope="module")
-def agg_rows(kinesis, paimon, jobs, sent):
-    """The agg job's rows for this run's postcodes, once their window has closed."""
-    # The window closes when the watermark (newest event - delay) passes its end
-    close_at = sent.window + 60 + WATERMARK_DELAY + 1
-    log.info("window %s closes on an event at or after %s: waiting %ds",
-             _hms(sent.window), _hms(close_at), max(0, close_at - time.time()))
-    time.sleep(max(0, close_at - time.time()))
-
-    # The late record goes last: by now the watermark is well past its window
-    now = int(time.time())
-    sent.late = {"user_id": 300, "postcode": sent.postcode("LATE"),
-                 "webpage": "www.website.com/late.html", "timestamp": now - 600}
-    put_records(kinesis, [{"user_id": 0, "postcode": sent.postcode("WATERMARK"),
-                           "webpage": "www.website.com/index.html", "timestamp": now},
-                          sent.late])
-
+def agg_rows(paimon, jobs, sent):
+    """The agg job's rows for this run's postcodes, once every count is there."""
     table = PaimonTable(paimon, "page_views_agg", jobs["agg"])
-    wanted = set(sent.agg_counts) | {sent.postcode("LATE")}
+    want = dict(sent.agg_counts, **{sent.postcode("LATE"): 1})
+    ours = set(want) | {sent.postcode("FUTURE")}
 
     def check():
-        rows = [r for r in table.rows() if r["postcode"] in wanted]
-        return rows if set(sent.agg_counts) <= {r["postcode"] for r in rows} else None
+        got = {r["postcode"]: r["pageviews"] for r in table.rows() if r["postcode"] in want}
+        return all(got.get(pc, 0) >= n for pc, n in want.items())
 
-    wait_for("both postcodes' rows in page_views_agg", check)
-    # Once more, so a late row that wrongly made it would be committed too
-    return [r for r in table.rows() if r["postcode"] in wanted]
-
-
-def _hms(seconds):
-    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%H:%M:%S UTC")
+    wait_for("this run's counts in page_views_agg", check)
+    # Once more, so a count that went too far (or a future row) is committed too
+    return [r for r in table.rows() if r["postcode"] in ours]
 
 
 # --- Raw job -----------------------------------------------------------------
@@ -165,18 +139,24 @@ def test_agg_counts_page_views_per_postcode_per_minute(sent, agg_rows):
     assert sorted(got) == sorted(want)
 
     # dt is the (UTC) date the window starts
-    day = datetime.fromtimestamp(sent.window, timezone.utc).date().isoformat()
     for r in agg_rows:
-        assert r["dt"] == day, r
+        assert r["dt"] == r["window_start"].date().isoformat(), r
 
 
-def test_agg_drops_late_records(sent, agg_rows):
-    late = [r for r in agg_rows if r["postcode"] == sent.postcode("LATE")]
-    assert late == [], "a record older than the watermark was aggregated"
+def test_agg_counts_late_records(sent, agg_rows):
+    # There's no watermark to drop it: it counts in the window it belongs to
+    window = sent.late["timestamp"] // 60 * 60
+    late = [(epoch(r["window_start"]), epoch(r["window_end"]), r["pageviews"])
+            for r in agg_rows if r["postcode"] == sent.postcode("LATE")]
+    assert late == [(window, window + 60, 1)]
 
 
-def test_raw_keeps_late_records(sent, raw_table, agg_rows):
-    # The late record is put by agg_rows
+def test_agg_skips_future_records(sent, agg_rows):
+    future = [r for r in agg_rows if r["postcode"] == sent.postcode("FUTURE")]
+    assert future == [], "an event from the future was aggregated"
+
+
+def test_raw_keeps_late_records(sent, raw_table):
     def check():
         return tagged(raw_table.rows(), sent.postcode("LATE"))
 
