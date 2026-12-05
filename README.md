@@ -12,7 +12,9 @@ write them to S3:
 The `raw` job doesn't parse records: Flink's `raw` format passes each record's
 bytes through unchanged, and the sink ends each one with a newline. Malformed
 records are kept as they were sent. The `agg` job parses the JSON and skips
-records it can't read.
+records it can't read, and events stamped more than 10 s after Kinesis received
+them: an event from the future would otherwise push the watermark past every
+open window, and the job would drop everything after it as late.
 
 Locally, Kinesis and S3 come from [LocalStack](https://github.com/localstack/localstack),
 and Flink runs as a JobManager and a TaskManager in Docker. The same commands
@@ -96,6 +98,12 @@ with `make tf-apply flink-run`.
 
 LocalStack doesn't keep its data between restarts. After `make localstack-up`,
 run `make tf-apply` and `make flink-run` again.
+
+LocalStack's Kinesis can fall behind the real clock (seen after the computer
+slept), stamping records as received in the past. The `agg` job then takes
+every event for one from the future and skips it, so `page_views_agg` stays
+empty. Start everything again with
+`make flink-stop localstack-down tf-apply flink-run`.
 
 ## Running on AWS
 

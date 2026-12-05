@@ -26,6 +26,12 @@ RUN git init -q . \
     && git fetch -q --depth 1 origin "$AWS_CONNECTOR_COMMIT" \
     && git checkout -q FETCH_HEAD
 
+# The table source lists metadata columns (timestamp, sequence-number,
+# shard-id) but never fills them in, so a query that reads one gets no rows.
+# This patch adds them to each row (upstream has the same gap).
+COPY patches/ /patches/
+RUN git apply /patches/*.patch
+
 ARG KINESIS_MODULE=flink-connector-aws/flink-sql-connector-aws-kinesis-streams
 RUN --mount=type=cache,target=/root/.m2 \
     mvn -B -q --strict-checksums clean package -DskipTests -Dflink.version="$FLINK_VERSION" \

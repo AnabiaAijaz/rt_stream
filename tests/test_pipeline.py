@@ -7,14 +7,18 @@ check what each job made of it:
   agg   3 + 5 records for 2 postcodes,
         all in one 1-minute window      -> page_views_agg: one row per postcode
   late  1 record 10 minutes old         -> kept by the raw job, dropped by agg
+  future 1 record an hour ahead, put
+         before the agg records         -> kept by the raw job; agg doesn't let it
+                                           move the watermark, or the agg records
+                                           after it would be late and dropped
   bad   2 malformed records             -> kept as-is by the raw job, skipped by
                                            agg; neither job restarts
 
 Output is committed by checkpoints, which the tests trigger rather than wait
 for. What takes time is the aggregation window: it is only written once an
-event 1 minute (the watermark delay) past its end arrives, and test events
-can't be from the future, so the test waits for the clock to get there
-(10-70 s). The window is the one that started up to 50 s before the run, as
+event 1 minute (the watermark delay) past its end arrives, and the agg job
+won't let a future event move the watermark (see `future`), so the test waits
+for the clock to get there (10-70 s). The window is the one that started up to 50 s before the run, as
 early as it can be while its records stay newer than the watermark.
 
 Assumes one shard (the default), so the jobs read records in the order sent.
@@ -44,6 +48,7 @@ class Sent:
     raw: list = field(default_factory=list)
     agg_counts: dict = field(default_factory=dict)  # postcode -> records sent
     bad: list = field(default_factory=list)         # malformed payloads (bytes)
+    future: dict = None      # an hour ahead, put before the agg records
     late: dict = None        # put by agg_rows, once the window can close
 
     def postcode(self, tag):
@@ -72,13 +77,17 @@ def sent(kinesis, jobs, restarts_at_start):
             "timestamp": first + i % (last - first + 1)}
            for pc, n in s.agg_counts.items() for i in range(n)]
 
+    # If this moved the watermark, every agg record after it would be late
+    s.future = {"user_id": 400, "postcode": s.postcode("FUTURE"),
+                "webpage": "www.website.com/future.html", "timestamp": t0 + 3600}
+
     # Tagged with the run, so they can be found in the raw output
     s.bad = [f"this is not json {s.postcode('BAD')}".encode(),
              f'{{"user_id": 1, "postcode": "{s.postcode("BAD")}'.encode()]
 
-    log.info("run %s: putting %d raw, %d agg and %d malformed records",
+    log.info("run %s: putting %d raw, 1 future, %d agg and %d malformed records",
              s.run, len(s.raw), len(agg), len(s.bad))
-    put_records(kinesis, s.bad + s.raw + agg)
+    put_records(kinesis, s.bad + s.raw + [s.future] + agg)
     return s
 
 
@@ -156,7 +165,8 @@ def test_raw_writes_every_record_unchanged(sent, raw_rows):
     assert sorted(r["data"] for r in raw_rows) == \
         sorted(payload(rec) for rec in sent.raw + sent.bad)
 
-    # dt is the (UTC) date the record was processed
+    # dt is the (UTC) date Kinesis received the record, sometime between
+    # the first put and now
     dates = {datetime.fromtimestamp(t, timezone.utc).date().isoformat()
              for t in (sent.t0, time.time())}
     for r in raw_rows:
@@ -184,6 +194,14 @@ def test_raw_keeps_late_records(sent, raw_table, agg_rows):
 
     late = wait_for("the late record in page_views", check)
     assert [r["data"] for r in late] == [payload(sent.late)]
+
+
+def test_raw_keeps_future_records(sent, raw_table):
+    def check():
+        return tagged(raw_table.rows(), sent.postcode("FUTURE"))
+
+    future = wait_for("the future record in page_views", check)
+    assert [r["data"] for r in future] == [payload(sent.future)]
 
 
 # --- Both --------------------------------------------------------------------

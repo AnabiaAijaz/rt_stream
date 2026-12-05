@@ -16,7 +16,9 @@ SET 'table.local-time-zone' = 'UTC';
 -- Each Kinesis record's payload, as bytes: nothing is parsed, so every record
 -- reaches S3 exactly as it was put, including ones that aren't valid JSON
 CREATE TEMPORARY TABLE page_views (
-  data BYTES
+  data BYTES,
+  -- When Kinesis received the record (ApproximateArrivalTimestamp)
+  arrival_time TIMESTAMP_LTZ(3) METADATA FROM 'timestamp' VIRTUAL
 ) WITH (
   'connector'    = 'kinesis',
   'stream.arn'   = '${STREAM_ARN}',
@@ -33,7 +35,9 @@ ${FLINK_KINESIS_AWS_OPTIONS}
   'format' = 'raw'
 );
 
--- S3 sink, partitioned by the date each record is processed (dt=YYYY-MM-DD).
+-- S3 sink, partitioned by the date Kinesis received each record (dt=YYYY-MM-DD),
+-- so a record lands in the same partition however late, or how many times, it
+-- is processed.
 -- The raw format writes each payload unchanged, followed by a newline, so
 -- the files hold one record per line: newline-delimited JSON for the page-view
 -- events, which contain no newlines of their own.
@@ -59,5 +63,5 @@ CREATE TEMPORARY TABLE page_views_s3 (
 INSERT INTO page_views_s3
 SELECT
   data,
-  DATE_FORMAT(CURRENT_TIMESTAMP, 'yyyy-MM-dd') AS dt
+  DATE_FORMAT(arrival_time, 'yyyy-MM-dd') AS dt
 FROM page_views;

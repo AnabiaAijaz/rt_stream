@@ -1,0 +1,156 @@
+diff --git a/flink-connector-aws/flink-connector-aws-kinesis-streams/src/main/java/org/apache/flink/connector/kinesis/table/KinesisDynamicSource.java b/flink-connector-aws/flink-connector-aws-kinesis-streams/src/main/java/org/apache/flink/connector/kinesis/table/KinesisDynamicSource.java
+index c566979..ea6ba4e 100644
+--- a/flink-connector-aws/flink-connector-aws-kinesis-streams/src/main/java/org/apache/flink/connector/kinesis/table/KinesisDynamicSource.java
++++ b/flink-connector-aws/flink-connector-aws-kinesis-streams/src/main/java/org/apache/flink/connector/kinesis/table/KinesisDynamicSource.java
+@@ -21,6 +21,7 @@ package org.apache.flink.connector.kinesis.table;
+ import org.apache.flink.annotation.Internal;
+ import org.apache.flink.api.common.eventtime.WatermarkStrategy;
+ import org.apache.flink.api.common.serialization.DeserializationSchema;
++import org.apache.flink.api.common.typeinfo.TypeInformation;
+ import org.apache.flink.configuration.Configuration;
+ import org.apache.flink.connector.kinesis.source.KinesisStreamsSource;
+ import org.apache.flink.streaming.api.datastream.DataStream;
+@@ -124,6 +125,8 @@ public class KinesisDynamicSource implements ScanTableSource, SupportsReadingMet
+     public ScanRuntimeProvider getScanRuntimeProvider(ScanContext scanContext) {
+         DeserializationSchema<RowData> deserializationSchema =
+                 decodingFormat.createRuntimeDecoder(scanContext, physicalDataType);
++        TypeInformation<RowData> producedTypeInfo =
++                scanContext.createTypeInformation(producedDataType);
+ 
+         return new DataStreamScanProvider() {
+             @Override
+@@ -134,7 +137,11 @@ public class KinesisDynamicSource implements ScanTableSource, SupportsReadingMet
+                         KinesisStreamsSource.<RowData>builder()
+                                 .setStreamArn(streamArn)
+                                 .setSourceConfig(sourceConfig)
+-                                .setDeserializationSchema(deserializationSchema)
++                                .setDeserializationSchema(
++                                        new MetadataAppendingDeserializationSchema(
++                                                deserializationSchema,
++                                                requestedMetadataFields,
++                                                producedTypeInfo))
+                                 .build();
+ 
+                 return execEnv.fromSource(
+diff --git a/flink-connector-aws/flink-connector-aws-kinesis-streams/src/main/java/org/apache/flink/connector/kinesis/table/MetadataAppendingDeserializationSchema.java b/flink-connector-aws/flink-connector-aws-kinesis-streams/src/main/java/org/apache/flink/connector/kinesis/table/MetadataAppendingDeserializationSchema.java
+new file mode 100644
+index 0000000..d1f17fc
+--- /dev/null
++++ b/flink-connector-aws/flink-connector-aws-kinesis-streams/src/main/java/org/apache/flink/connector/kinesis/table/MetadataAppendingDeserializationSchema.java
+@@ -0,0 +1,116 @@
++/*
++ * Licensed to the Apache Software Foundation (ASF) under one
++ * or more contributor license agreements.  See the NOTICE file
++ * distributed with this work for additional information
++ * regarding copyright ownership.  The ASF licenses this file
++ * to you under the Apache License, Version 2.0 (the
++ * "License"); you may not use this file except in compliance
++ * with the License.  You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package org.apache.flink.connector.kinesis.table;
++
++import org.apache.flink.annotation.Internal;
++import org.apache.flink.api.common.serialization.DeserializationSchema;
++import org.apache.flink.api.common.typeinfo.TypeInformation;
++import org.apache.flink.connector.kinesis.source.serialization.KinesisDeserializationSchema;
++import org.apache.flink.table.data.GenericRowData;
++import org.apache.flink.table.data.RowData;
++import org.apache.flink.table.data.StringData;
++import org.apache.flink.table.data.TimestampData;
++import org.apache.flink.table.data.utils.JoinedRowData;
++import org.apache.flink.util.Collector;
++import org.apache.flink.util.Preconditions;
++
++import software.amazon.awssdk.services.kinesis.model.Record;
++
++import java.io.IOException;
++import java.util.List;
++
++/**
++ * Decodes a Kinesis record's data with the table's format and appends the requested metadata fields
++ * (in the order requested) to every row it produces.
++ */
++@Internal
++class MetadataAppendingDeserializationSchema implements KinesisDeserializationSchema<RowData> {
++    private static final long serialVersionUID = 1L;
++
++    private final DeserializationSchema<RowData> physicalDeserializer;
++    private final List<RowMetadata> requestedMetadataFields;
++    private final TypeInformation<RowData> producedTypeInfo;
++
++    MetadataAppendingDeserializationSchema(
++            DeserializationSchema<RowData> physicalDeserializer,
++            List<RowMetadata> requestedMetadataFields,
++            TypeInformation<RowData> producedTypeInfo) {
++        this.physicalDeserializer = Preconditions.checkNotNull(physicalDeserializer);
++        this.requestedMetadataFields = Preconditions.checkNotNull(requestedMetadataFields);
++        this.producedTypeInfo = Preconditions.checkNotNull(producedTypeInfo);
++    }
++
++    @Override
++    public void open(DeserializationSchema.InitializationContext context) throws Exception {
++        physicalDeserializer.open(context);
++    }
++
++    @Override
++    public void deserialize(Record record, String stream, String shardId, Collector<RowData> output)
++            throws IOException {
++        byte[] data = record.data().asByteArray();
++        if (requestedMetadataFields.isEmpty()) {
++            physicalDeserializer.deserialize(data, output);
++            return;
++        }
++        GenericRowData metadata = new GenericRowData(requestedMetadataFields.size());
++        for (int i = 0; i < requestedMetadataFields.size(); i++) {
++            metadata.setField(i, metadataValue(requestedMetadataFields.get(i), record, shardId));
++        }
++        physicalDeserializer.deserialize(data, new AppendingCollector(metadata, output));
++    }
++
++    private static Object metadataValue(RowMetadata field, Record record, String shardId) {
++        switch (field) {
++            case Timestamp:
++                return TimestampData.fromInstant(record.approximateArrivalTimestamp());
++            case SequenceNumber:
++                return StringData.fromString(record.sequenceNumber());
++            case ShardId:
++                return StringData.fromString(shardId);
++            default:
++                throw new IllegalArgumentException("Unsupported metadata field: " + field);
++        }
++    }
++
++    @Override
++    public TypeInformation<RowData> getProducedType() {
++        return producedTypeInfo;
++    }
++
++    private static final class AppendingCollector implements Collector<RowData> {
++        private final RowData metadata;
++        private final Collector<RowData> output;
++
++        private AppendingCollector(RowData metadata, Collector<RowData> output) {
++            this.metadata = metadata;
++            this.output = output;
++        }
++
++        @Override
++        public void collect(RowData physical) {
++            output.collect(new JoinedRowData(physical.getRowKind(), physical, metadata));
++        }
++
++        @Override
++        public void close() {
++            output.close();
++        }
++    }
++}
