@@ -148,10 +148,6 @@ def test_each_job_has_its_own_active_efo_consumer(kinesis):
             f"{job} job's consumer {name} is {status.get(name)} (run make tf-apply)"
 
 
-def test_both_jobs_running(jobs):
-    assert jobs["raw"] != jobs["agg"]
-
-
 # --- Raw job -----------------------------------------------------------------
 
 def test_raw_writes_every_record_unchanged(sent, raw_rows):

@@ -39,10 +39,27 @@ $(error Unknown TARGET '$(TARGET)'; expected one of: $(basename $(notdir $(wildc
 endif
 include $(TARGET_FILE)
 
-# Lists every target with a `## description`, grouped by `##@` headers
+# AWS CLI v2 for this TARGET (endpoint and credentials from AWS_CREDENTIALS_DOCKER).
+# It reads blobs (record Data) as raw text, not base64. AWS_CLI_FLAGS adds
+# docker flags, e.g. a mount for `s3 sync`.
+AWS_CLI_IMAGE ?= amazon/aws-cli:2.31.0
+AWS_CLI = $(DOCKER_RUN) -i --network host -e HOME=/tmp $(AWS_CREDENTIALS_DOCKER) \
+	$(AWS_CLI_FLAGS) $(AWS_CLI_IMAGE) --region $(AWS_REGION) --cli-binary-format raw-in-base64-out
+
+# Prerequisite for targets that need LocalStack: starts it if TARGET uses it
+LOCALSTACK := $(if $(USES_LOCALSTACK),localstack)
+
+.PHONY: localstack
+localstack:
+	@$(MAKE) -C $(ROOT)/local-run localstack-up
+
+# Lists every target with a `## description`, grouped by `##@` headers, from
+# HELP_FILES (default: this Makefile and what it includes)
+HELP_FILES ?= $(MAKEFILE_LIST)
+
 .PHONY: help
 help: ## Show this help
 	@echo "TARGET=$(TARGET) (settings in env/$(TARGET).mk)"
 	@awk 'BEGIN { FS = ":.*## " } \
 		/^##@/ { printf "\n%s\n", substr($$0, 5) } \
-		/^[a-zA-Z0-9_-]+:.*## / { printf "  %-26s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+		/^[a-zA-Z0-9_-]+:.*## / { printf "  %-26s %s\n", $$1, $$2 }' $(HELP_FILES)

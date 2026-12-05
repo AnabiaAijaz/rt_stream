@@ -1,5 +1,8 @@
 name: rt_stream  # keep the project name from when this file lived at the repo root
 
+# Variables come from the Makefiles (common.mk and app/Makefile). The Flink ones
+# default to empty (`-`) so commands that only use LocalStack don't warn.
+
 services:
   localstack:
     image: localstack/localstack:4.14.0
@@ -8,46 +11,29 @@ services:
       - "4566:4566"
     environment:
       SERVICES: kinesis,s3
-      AWS_DEFAULT_REGION: ${AWS_REGION:-us-east-1}
+      AWS_DEFAULT_REGION: ${AWS_REGION}
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:4566/_localstack/health"]
       interval: 3s
       timeout: 3s
       retries: 30
 
-  kinesis-efo-connector:
-    build: ../connector
-    profiles: ["kinesis"]
-    depends_on:
-      localstack:
-        condition: service_healthy
-    environment:
-      AWS_ENDPOINT_URL: http://localstack:4566
-      AWS_REGION: ${AWS_REGION:-us-east-1}
-      AWS_ACCESS_KEY_ID: test
-      AWS_SECRET_ACCESS_KEY: test
-      STREAM_NAME: ${STREAM_NAME:-rt-stream}
-      # Registers its own consumer, separate from the Flink jobs' ones
-      CONSUMER_NAME: ${DEBUG_CONSUMER_NAME:-rt-stream-efo-debug}
-      STARTING_POSITION: ${STARTING_POSITION:-TRIM_HORIZON}
-
   # Flink cluster for the jobs (make flink-start / flink-stop), from the image
   # `make flink-image` builds (app/Dockerfile). In its own profile so it starts
   # and stops apart from LocalStack, and without it for TARGET=aws; on the same
   # network, so the jobs reach LocalStack at http://localstack:4566.
   jobmanager:
-    image: ${FLINK_IMAGE:-rt-stream-flink:2.2.1}
+    image: ${FLINK_IMAGE-}
     profiles: ["flink"]
     command: jobmanager
     ports:
       - "8081:8081"   # REST API and web UI
     environment: &flink-environment
       JOB_MANAGER_RPC_ADDRESS: jobmanager
-      ENABLE_BUILT_IN_PLUGINS: flink-s3-fs-hadoop-${FLINK_VERSION:-2.2.1}.jar
-      TASK_MANAGER_NUMBER_OF_TASK_SLOTS: ${FLINK_TASK_SLOTS:-2}
+      TASK_MANAGER_NUMBER_OF_TASK_SLOTS: ${FLINK_TASK_SLOTS-}
       # TARGET-specific s3.* settings (FLINK_S3_PROPERTIES in env/<target>.mk)
-      FLINK_PROPERTIES: ${FLINK_S3_PROPERTIES:-}
-      AWS_REGION: ${AWS_REGION:-us-east-1}
+      FLINK_PROPERTIES: ${FLINK_S3_PROPERTIES-}
+      AWS_REGION: ${AWS_REGION}
       # TARGET=aws: credentials from the shell that starts the cluster (unset
       # ones stay unset). TARGET=local's jobs use fixed test credentials.
       AWS_ACCESS_KEY_ID:
@@ -64,7 +50,7 @@ services:
       retries: 40
 
   taskmanager:
-    image: ${FLINK_IMAGE:-rt-stream-flink:2.2.1}
+    image: ${FLINK_IMAGE-}
     profiles: ["flink"]
     command: taskmanager
     depends_on:

@@ -1,6 +1,6 @@
 # Terraform for the stream, its EFO consumers and the bucket. Where they're created
-# depends on TARGET (see env/). For TARGET=local, LocalStack must be running:
-# `make -C ../local-run up`, or use the top-level tf-* targets, which start it.
+# depends on TARGET (see env/); for TARGET=local, plan, apply and destroy start
+# LocalStack first.
 
 include ../common.mk
 
@@ -20,23 +20,23 @@ TF := $(DOCKER_RUN) --network host $(TF_DOCKER_FLAGS) $(AWS_CREDENTIALS_DOCKER) 
 	-e TF_VAR_s3_bucket=$(S3_BUCKET) \
 	$(TF_IMAGE)
 
-##@ Terraform
+##@ Terraform (infra/)
 
-.PHONY: init plan apply destroy output tf clean
+.PHONY: tf-init tf-plan tf-apply tf-destroy tf-output tf tf-clean
 
-init: ## terraform init
+tf-init: ## terraform init
 	$(TF) init
 
-plan: init ## terraform plan
+tf-plan: $(LOCALSTACK) tf-init ## terraform plan
 	$(TF) plan
 
-apply: init ## terraform apply
+tf-apply: $(LOCALSTACK) tf-init ## terraform apply: the Kinesis stream, its EFO consumers and the bucket
 	$(TF) apply $(TF_APPLY_FLAGS)
 
-destroy: init ## terraform destroy
+tf-destroy: $(LOCALSTACK) tf-init ## terraform destroy
 	$(TF) destroy $(TF_APPLY_FLAGS)
 
-output: ## Print one output: make output NAME=stream_arn
+tf-output: ## Print one output: make tf-output NAME=stream_arn
 	@$(TF) output -raw $(NAME)
 
 tf: ## Run any terraform command: make tf ARGS="state list"
@@ -44,5 +44,5 @@ tf: ## Run any terraform command: make tf ARGS="state list"
 
 # Only the LocalStack target's state (the `default` workspace, see env/local.mk):
 # the aws workspace's, in terraform.tfstate.d/aws/, tracks real resources and stays
-clean: ## Remove the LocalStack target's Terraform state
+tf-clean: ## Remove the LocalStack target's Terraform state
 	rm -f $(ROOT)/infra/terraform.tfstate $(ROOT)/infra/terraform.tfstate.backup

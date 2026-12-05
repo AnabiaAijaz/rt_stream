@@ -1,2 +1,7 @@
 flink
 __pycache__/
+app/build/
+local-run/build/
+infra/.terraform/
+*.tfstate
+*.tfstate.*

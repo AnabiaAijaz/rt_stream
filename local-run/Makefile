@@ -1,13 +1,10 @@
 # LocalStack (Kinesis + S3) for running the pipeline locally, plus test-data
-# helpers. `s3`, `put`, `generate` and `read-s3` work against any TARGET (they
+# helpers. `put`, `generate-data` and `read-s3` work against any TARGET (they
 # use its AWS_CLI); they only start LocalStack when the target uses it.
 
 include ../common.mk
 
 COMPOSE := docker compose
-
-# `up` when the target runs on LocalStack, nothing otherwise
-NEEDS_UP := $(if $(USES_LOCALSTACK),up)
 
 # How far back (seconds) random records' timestamps go, i.e. how out of order
 # they arrive. Keep it within the agg job's watermark delay (1 minute), or the
@@ -56,33 +53,23 @@ READ_page_views_agg = \
 # Read from the environment, so quotes in it need no escaping for make
 export SQL
 
-##@ LocalStack
+##@ LocalStack (local-run/)
 
-.PHONY: up s3 put generate s3-download read-s3 down clean
+.PHONY: localstack-up put generate-data s3-download read-s3 localstack-down localstack-clean
 
-up: ## Start LocalStack and wait until it's healthy
+localstack-up: ## Start LocalStack (Kinesis + S3) and wait until it's healthy
 	$(COMPOSE) up -d --wait localstack
 
-s3: $(NEEDS_UP) ## Create the S3 bucket
-	@$(AWS_CLI) s3api head-bucket --bucket $(S3_BUCKET) >/dev/null 2>&1 \
-		|| $(AWS_CLI) s3 mb s3://$(S3_BUCKET)
-	@echo "S3 bucket ready: s3://$(S3_BUCKET) (TARGET=$(TARGET))"
-
-put: N ?= 10
-put: $(NEEDS_UP) ## Put N random records (N=10, up to MAX_DELAY=60 s old), or one record with DATA='{...}'
-ifdef DATA
+put: $(LOCALSTACK) ## Put one record: DATA='{...}' (any text, e.g. malformed JSON)
+	$(if $(DATA),,$(error put needs DATA='...'; generate-data ROUNDS=1 puts random records))
 	$(AWS_CLI) kinesis put-record --stream-name $(STREAM_NAME) --partition-key test \
 		--data '$(DATA)'
-else
-	@$(PUT_RANDOM)
-	@echo "Put $(N) random records on $(STREAM_NAME) (TARGET=$(TARGET))"
-endif
 
 # ROUNDS=0 keeps going until Ctrl-C
-generate: N ?= 10
-generate: INTERVAL ?= 5
-generate: ROUNDS ?= 0
-generate: $(NEEDS_UP) ## Put N random records every INTERVAL seconds (N=10, INTERVAL=5, MAX_DELAY=60; ROUNDS=0 = until Ctrl-C)
+generate-data: N ?= 10
+generate-data: INTERVAL ?= 5
+generate-data: ROUNDS ?= 0
+generate-data: $(LOCALSTACK) ## Put N records (up to MAX_DELAY=60 s old) every INTERVAL s (N=10, INTERVAL=5) until Ctrl-C, or ROUNDS times
 	@echo "Putting $(N) records every $(INTERVAL)s on $(STREAM_NAME) (TARGET=$(TARGET)); Ctrl-C to stop"
 	@i=0; while [ $(ROUNDS) -eq 0 ] || [ $$i -lt $(ROUNDS) ]; do \
 		$(PUT_RANDOM) || exit 1; \
@@ -90,32 +77,21 @@ generate: $(NEEDS_UP) ## Put N random records every INTERVAL seconds (N=10, INTE
 		[ $(ROUNDS) -ne 0 ] && [ $$i -ge $(ROUNDS) ] || sleep $(INTERVAL); \
 	done
 
-# Part files are never changed once committed, so only new ones are downloaded;
-# local files whose object is gone (e.g. after tf-destroy) are removed
-s3-download: $(NEEDS_UP) ## Mirror the jobs' output files from S3 into local-run/build/s3/ (TABLE=all)
+# Only new part files are downloaded (they never change once committed), and
+# local ones whose object is gone (e.g. after tf-destroy) are removed. The
+# mirror is created first: Docker would create a missing mount as root.
+s3-download: AWS_CLI_FLAGS = -v $(S3_LOCAL):/data
+s3-download: $(LOCALSTACK) ## Mirror the jobs' output files from S3 into local-run/build/s3/ (TABLE=all)
+	@mkdir -p $(S3_LOCAL)
 	@for t in $(TABLES); do \
-		mkdir -p $(S3_LOCAL)/$$t; \
-		listing=$$($(AWS_CLI) s3api list-objects-v2 --bucket $(S3_BUCKET) --prefix $$t/ \
-			--query 'Contents[].Key' --output text </dev/null) || exit 1; \
-		keys=$$(printf '%s\n' $$listing | grep '/part-'); \
-		find $(S3_LOCAL)/$$t -type f | while read -r f; do \
-			printf '%s\n' "$$keys" | grep -qxF "$${f#$(S3_LOCAL)/}" || rm -f "$$f"; \
-		done; \
-		find $(S3_LOCAL)/$$t -mindepth 1 -type d -empty -delete; \
-		new=0; \
-		for k in $$keys; do \
-			[ -f $(S3_LOCAL)/$$k ] && continue; \
-			mkdir -p $$(dirname $(S3_LOCAL)/$$k); \
-			$(AWS_CLI) s3 cp s3://$(S3_BUCKET)/$$k - </dev/null > $(S3_LOCAL)/$$k.tmp || exit 1; \
-			mv $(S3_LOCAL)/$$k.tmp $(S3_LOCAL)/$$k; \
-			new=$$((new + 1)); \
-		done; \
-		echo "s3://$(S3_BUCKET)/$$t: $$(printf '%s\n' "$$keys" | grep -c .) file(s), $$new new"; \
+		$(AWS_CLI) s3 sync s3://$(S3_BUCKET)/$$t /data/$$t --delete --only-show-errors \
+			--exclude '*' --include '*/part-*' </dev/null || exit 1; \
+		echo "s3://$(S3_BUCKET)/$$t: $$(find $(S3_LOCAL)/$$t -name 'part-*' 2>/dev/null | wc -l) file(s)"; \
 	done
 
 # Each table is a DuckDB view over its files (VIEW_<table>)
 read-s3: LIMIT ?= 10
-read-s3: s3-download ## Show the latest LIMIT=10 rows of TABLE (default: all), or run SQL='...'
+read-s3: s3-download ## Show the jobs' S3 output: latest LIMIT=10 rows of TABLE=page_views|page_views_agg (default both), or SQL='...'
 	@{ \
 		$(foreach t,$(TABLES), \
 			if ls $(S3_LOCAL)/$(t)/*/part-* >/dev/null 2>&1; then \
@@ -127,11 +103,9 @@ read-s3: s3-download ## Show the latest LIMIT=10 rows of TABLE (default: all), o
 		[ -z "$$SQL" ] || printf '%s\n' "$$SQL"; \
 	} | $(DUCKDB)
 
-down: ## Stop and remove all LocalStack containers
-	$(COMPOSE) --profile kinesis down
+localstack-down: ## Stop and remove the LocalStack container
+	$(COMPOSE) down
 
-# LocalStack keeps nothing once stopped; the debug consumer's image is the one
-# compose built (pulled images such as LocalStack's own are kept)
-clean: ## Stop LocalStack, remove the debug consumer's image and the S3 mirror (build/)
-	$(COMPOSE) --profile kinesis down --rmi local
+# LocalStack keeps nothing once stopped
+localstack-clean: localstack-down ## Stop LocalStack and remove the S3 mirror (local-run/build/)
 	rm -rf $(ROOT)/local-run/build

@@ -25,11 +25,6 @@ AWS_CREDENTIALS_DOCKER := \
 	$(if $(wildcard $(HOME)/.aws),-v $(HOME)/.aws:/aws:ro \
 		-e AWS_CONFIG_FILE=/aws/config -e AWS_SHARED_CREDENTIALS_FILE=/aws/credentials)
 
-# CLI v2 reads blobs (record Data) as base64 by default; raw matches awslocal (v1)
-AWS_CLI_IMAGE ?= amazon/aws-cli:2.31.0
-AWS_CLI := $(DOCKER_RUN) -i -e HOME=/tmp $(AWS_CREDENTIALS_DOCKER) $(AWS_CLI_IMAGE) \
-	--region $(AWS_REGION) --cli-binary-format raw-in-base64-out
-
 # Terraform: its own workspace (state in infra/terraform.tfstate.d/aws/), asks
 # before applying or destroying (hence the interactive container), and won't
 # delete a bucket that still holds data.

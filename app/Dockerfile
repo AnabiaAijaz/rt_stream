@@ -1,21 +1,24 @@
 # syntax=docker/dockerfile:1
+# check=skip=InvalidDefaultArgInFrom
 #
 # Flink for the rt-stream jobs: the official image plus the jars they need in
-# lib/. Built by `make flink-image`, which passes the versions from app/Makefile.
-# The S3 plugin already ships in the image's opt/ (enabled by the compose
-# services); settings that depend on TARGET (S3 endpoint and credentials) come
-# from the environment at start, so one image serves every TARGET.
+# lib/ and the S3 filesystem plugin enabled. Built by `make flink-image`, which
+# passes every version ARG (from app/Makefile). Settings that depend on TARGET
+# (S3 endpoint and credentials) come from the environment at start, so one
+# image serves every TARGET.
 
-ARG FLINK_VERSION=2.2.1
-ARG JAVA_VERSION=17
+ARG FLINK_VERSION
+ARG JAVA_VERSION
 
 # --- Kinesis connector, built from flink-connector-aws at a pinned commit, and
-# the Parquet format jars from Maven Central (checksums verified by Maven) ---
+# the Parquet format jars from Maven Central (checksums verified by Maven).
+# The released SQL connector (6.0.1-2.0) leaves out software.amazon.eventstream,
+# so EFO reads fail with NoClassDefFoundError ---
 FROM maven:3.9-eclipse-temurin-${JAVA_VERSION} AS jars
 ARG FLINK_VERSION
-ARG HADOOP_VERSION=3.3.6
+ARG HADOOP_VERSION
+ARG AWS_CONNECTOR_COMMIT
 ARG AWS_CONNECTOR_REPO=https://github.com/apache/flink-connector-aws.git
-ARG AWS_CONNECTOR_COMMIT=06f126f227b338de5ef41f96fadff4feea63a7a4
 
 WORKDIR /src
 RUN git init -q . \
@@ -44,6 +47,8 @@ RUN --mount=type=cache,target=/root/.m2 \
             -DoutputDirectory=/jars || exit 1; \
     done
 
-# --- Flink ---
+# --- Flink, with the jars and the S3 filesystem plugin ---
 FROM flink:${FLINK_VERSION}-java${JAVA_VERSION}
 COPY --from=jars --chown=flink:flink /jars/ /opt/flink/lib/
+RUN mkdir /opt/flink/plugins/s3-fs-hadoop \
+    && ln -s /opt/flink/opt/flink-s3-fs-hadoop-*.jar /opt/flink/plugins/s3-fs-hadoop/

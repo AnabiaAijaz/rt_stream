@@ -12,7 +12,7 @@ import logging
 import os
 import time
 import urllib.request
-from datetime import datetime, timezone
+from datetime import timezone
 
 import boto3
 import pyarrow.parquet as pq
@@ -23,9 +23,9 @@ logging.getLogger("botocore").setLevel(logging.WARNING)  # no "Found credentials
 
 STREAM = os.environ["STREAM_NAME"]
 BUCKET = os.environ["S3_BUCKET"]
-REGION = os.environ.get("AWS_REGION", "us-east-1")
+REGION = os.environ["AWS_REGION"]
 CONSUMERS = {"raw": os.environ["RAW_CONSUMER_NAME"], "agg": os.environ["AGG_CONSUMER_NAME"]}
-FLINK_REST = os.environ.get("FLINK_REST", "http://localhost:8081")
+FLINK_REST = os.environ["FLINK_REST"]
 
 # pipeline.name of each job (app/sql/*.sql.tmpl)
 JOB_NAMES = {"raw": "rt-stream-raw", "agg": "rt-stream-agg"}
@@ -153,11 +153,6 @@ def epoch(ts):
     return ts.timestamp()
 
 
-def utc(seconds):
-    """Naive UTC datetime, as TIMESTAMP columns are read back from Parquet."""
-    return datetime.fromtimestamp(seconds, timezone.utc).replace(tzinfo=None)
-
-
 # --- Fixtures ----------------------------------------------------------------
 
 @pytest.fixture(scope="session")
@@ -176,9 +171,7 @@ def jobs():
     try:
         running = running_jobs()
     except OSError as e:
-        running, error = None, e
-    if running is None:
-        pytest.fail(f"Flink isn't reachable at {FLINK_REST} ({error}): run make flink-start",
+        pytest.fail(f"Flink isn't reachable at {FLINK_REST} ({e}): run make flink-start",
                     pytrace=False)
     found = {}
     for job, name in JOB_NAMES.items():

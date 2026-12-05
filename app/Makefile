@@ -37,15 +37,15 @@ FLINK_TASK_SLOTS := $(words $(JOBS))
 
 # Read by the compose file (with this TARGET's FLINK_S3_PROPERTIES) and the
 # app/sql templates (FLINK_KINESIS_AWS_OPTIONS)
-export FLINK_IMAGE FLINK_VERSION FLINK_TASK_SLOTS FLINK_S3_PROPERTIES FLINK_KINESIS_AWS_OPTIONS
+export FLINK_IMAGE FLINK_TASK_SLOTS FLINK_S3_PROPERTIES FLINK_KINESIS_AWS_OPTIONS
 
-##@ Flink
+##@ Flink (app/)
 
 .PHONY: flink-image flink-sql flink-run $(JOBS:%=flink-run-%) \
 	flink-start flink-stop flink-restart flink-logs flink-clean
 
 # Docker's layer cache keeps rebuilds quick; changing a version rebuilds
-flink-image: ## Build the Flink image: Flink plus the Kinesis connector and Parquet jars
+flink-image: ## Build the Flink image: Flink plus the Kinesis connector, Parquet jars and S3 plugin
 	docker build -t $(FLINK_IMAGE) \
 		--build-arg FLINK_VERSION=$(FLINK_VERSION) \
 		--build-arg JAVA_VERSION=$(JAVA_VERSION) \
@@ -53,30 +53,29 @@ flink-image: ## Build the Flink image: Flink plus the Kinesis connector and Parq
 		--build-arg AWS_CONNECTOR_COMMIT=$(AWS_CONNECTOR_COMMIT) \
 		$(ROOT)/app
 
-# STREAM_ARN comes from Terraform: the top-level `make flink-sql` passes it in
-flink-sql: ## Fill in app/sql/*.sql.tmpl for TARGET into app/build/ (needs STREAM_ARN=...)
-	$(if $(STREAM_ARN),,$(error flink-sql needs STREAM_ARN; run `make flink-sql` from the repo root))
+# The stream's ARN comes from Terraform's state for this TARGET
+flink-sql: ## Write app/build/{raw,agg}.sql for TARGET (stream ARN from Terraform)
 	@mkdir -p $(SQL_OUT)
-	@for job in $(JOBS); do \
-		STREAM_ARN='$(STREAM_ARN)' S3_BUCKET='$(S3_BUCKET)' \
+	@arn=$$($(MAKE) -s -C $(ROOT)/infra tf-output NAME=stream_arn) && [ -n "$$arn" ] \
+		|| { echo "No stream ARN from Terraform: run make tf-apply" >&2; exit 1; }; \
+	for job in $(JOBS); do \
+		STREAM_ARN="$$arn" S3_BUCKET='$(S3_BUCKET)' \
 			envsubst '$(SQL_VARS)' < $(SQL_DIR)/$$job.sql.tmpl > $(SQL_OUT)/$$job.sql || exit 1; \
 		echo "Wrote $(SQL_OUT)/$$job.sql for TARGET=$(TARGET)"; \
 	done
 
 # Each job is submitted on its own (sql-client returns once it's running), after
-# starting the cluster if it isn't up and checking it has a free slot for every
-# job being submitted. The client runs in the JobManager container, which has
-# the jobs' jars.
+# writing its SQL, starting the cluster if it isn't up and checking it has a
+# free slot for every job being submitted. The client runs in the JobManager
+# container, which has the jobs' jars.
 flink-run:     RUN_JOBS := $(JOBS)
 flink-run-raw: RUN_JOBS := raw
 flink-run-agg: RUN_JOBS := agg
 
-flink-run: ## Submit both jobs (from flink-sql), starting the Flink cluster if needed
-flink-run-raw: ## Submit only the raw job
+flink-run: ## Submit both jobs (raw + agg), starting the Flink cluster if needed
+flink-run-raw: ## Submit only the raw job (records to S3 as-is)
 flink-run-agg: ## Submit only the aggregation job
-flink-run $(JOBS:%=flink-run-%):
-	@for job in $(RUN_JOBS); do test -f $(SQL_OUT)/$$job.sql \
-		|| { echo "No $(SQL_OUT)/$$job.sql: run make flink-sql first" >&2; exit 1; }; done
+flink-run $(JOBS:%=flink-run-%): flink-sql
 	@curl -fsS -m 5 -o /dev/null $(FLINK_REST)/overview 2>/dev/null \
 		|| { echo "Flink isn't running at $(FLINK_REST): starting it"; $(MAKE) flink-start; }
 	@overview=$$(curl -fsS -m 5 $(FLINK_REST)/overview) \
@@ -94,7 +93,7 @@ flink-run $(JOBS:%=flink-run-%):
 # The containers get this TARGET's S3 settings and, for TARGET=aws, the AWS
 # credentials in your shell (see env/aws.mk), so restart after switching TARGET.
 # app/build is created first: Docker would create a missing mount as root.
-flink-start: flink-image ## Start the Flink cluster (UI at FLINK_REST) and wait until it's ready
+flink-start: flink-image ## Start the Flink cluster in Docker (UI at FLINK_REST), building the image if needed
 	@mkdir -p $(SQL_OUT)
 	$(COMPOSE) up -d --wait $(FLINK_SERVICES)
 

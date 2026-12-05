@@ -50,13 +50,18 @@ Flink's web UI is at <http://localhost:8081>, and LocalStack runs at
 |---------|--------------|
 | `make help` | List every target |
 | `make generate-data N=50 INTERVAL=2` | Change the batch size and interval; `ROUNDS=3` stops after 3 batches, `MAX_DELAY=60` sets how far back (s) event timestamps go |
-| `make read-s3 TABLE=page_views_agg LIMIT=20` | Show one table only |
+| `make read-s3 TABLE=page_views_agg LIMIT=20` | Show one table only. `TABLE=page_views` shows the records exactly as they were put on the stream |
 | `make read-s3 SQL='SELECT postcode, sum(pageviews) FROM page_views_agg GROUP BY 1'` | Run your own DuckDB query over the output. `page_views` skips lines that aren't valid JSON; the files keep them |
+| `make put DATA='not json'` | Put a single record, e.g. a malformed one |
 | `make flink-run-raw` / `make flink-run-agg` | Submit only one job |
 | `make flink-logs` | Follow the JobManager and TaskManager logs |
 | `make test` | Run the integration tests (about 1 minute); needs both jobs running. `ARGS='-k raw'` passes options to pytest |
 
-Each folder has its own Makefile, and `make -C <folder> help` lists its targets:
+Each folder has its own Makefile with the same target names, and handles its
+own dependencies (e.g. `tf-apply` starts LocalStack, and `flink-run` writes the
+job SQL and starts Flink). The root Makefile just runs each target in its folder,
+so `make -C <folder> <target>` works too, and `make -C <folder> help` lists a
+folder's targets:
 
 - `local-run/`: LocalStack, test data and reading S3
 - `infra/`: Terraform
@@ -112,12 +117,3 @@ make flink-run     TARGET=aws S3_BUCKET=my-unique-bucket
 - **Cost:** Kinesis and EFO bill per shard-hour even when idle. Remove
   everything with `make tf-destroy TARGET=aws S3_BUCKET=my-unique-bucket` when
   you're done.
-
-## Debugging the stream
-
-To watch the raw events on the stream, run a Python EFO consumer with its own
-consumer name. It doesn't affect the Flink jobs.
-
-```sh
-docker compose -f local-run/docker-compose.yml --profile kinesis up kinesis-efo-connector
-```

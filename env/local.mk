@@ -15,12 +15,10 @@ FLINK_AWS_ENDPOINT := http://localstack:4566
 
 S3_BUCKET ?= rt-stream-bucket
 
-# Docker flags that give a container AWS credentials. LocalStack accepts any.
-AWS_CREDENTIALS_DOCKER :=
-
-# AWS CLI: awslocal, inside the LocalStack container
-AWS_CLI := docker compose -f $(ROOT)/local-run/docker-compose.yml \
-	exec -T localstack awslocal --region $(AWS_REGION)
+# Docker flags that point a container's AWS SDK or CLI at LocalStack (on the
+# host network), with the dummy credentials it accepts
+AWS_CREDENTIALS_DOCKER := -e AWS_ENDPOINT_URL=$(AWS_ENDPOINT) \
+	-e AWS_ACCESS_KEY_ID=test -e AWS_SECRET_ACCESS_KEY=test
 
 # Terraform: `default` workspace, i.e. the existing infra/terraform.tfstate
 TF_WORKSPACE_NAME := default
