@@ -11,6 +11,14 @@ SET 'pipeline.name' = 'rt-stream-agg';
 -- The filesystem sink only finalises files on checkpoints
 SET 'execution.checkpointing.interval' = '30s';
 
+-- Checkpoints are written to S3 (${CHECKPOINT_DIR}/<job id>/chk-N), so they
+-- outlive the job and the Flink cluster, and are kept when the job is cancelled.
+-- `make flink-run` resumes the job from the newest one and takes it over (CLAIM):
+-- once the resumed job has checkpointed, the old one is deleted.
+SET 'execution.checkpointing.dir' = '${CHECKPOINT_DIR}';
+SET 'execution.checkpointing.externalized-checkpoint-retention' = 'RETAIN_ON_CANCELLATION';
+SET 'execution.state-recovery.claim-mode' = 'CLAIM';
+
 -- Window boundaries and dt partitions are computed in UTC
 SET 'table.local-time-zone' = 'UTC';
 

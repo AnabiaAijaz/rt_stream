@@ -27,9 +27,20 @@ JOBS    := raw agg
 SQL_DIR := $(ROOT)/app/sql
 SQL_OUT := $(ROOT)/app/build
 
+# Each job checkpoints to s3://$(S3_BUCKET)/$(CHECKPOINT_PREFIX)/<job>/
+CHECKPOINT_PREFIX := checkpoints
+
+# Where flink-run starts each job: `latest` resumes it from its newest
+# checkpoint in S3 (or starts fresh if it has none); `none` starts it fresh, e.g.
+# after a change to its SQL that the checkpoint's state no longer fits
+RESTORE ?= latest
+ifeq ($(filter latest none,$(RESTORE)),)
+$(error Unknown RESTORE '$(RESTORE)'; expected latest or none)
+endif
+
 # The only ${VARS} filled into the templates; any other $ is left alone
 SQL_VARS := $$STREAM_ARN $$AWS_REGION $$RAW_CONSUMER_NAME $$AGG_CONSUMER_NAME \
-            $$S3_BUCKET $$FLINK_KINESIS_AWS_OPTIONS
+            $$S3_BUCKET $$CHECKPOINT_DIR $$FLINK_KINESIS_AWS_OPTIONS
 
 # Each job runs at parallelism.default (1), and jobs never share slots, so the
 # TaskManager needs one slot per job to run them all at once
@@ -60,6 +71,7 @@ flink-sql: ## Write app/build/{raw,agg}.sql for TARGET (stream ARN from Terrafor
 		|| { echo "No stream ARN from Terraform: run make tf-apply" >&2; exit 1; }; \
 	for job in $(JOBS); do \
 		STREAM_ARN="$$arn" S3_BUCKET='$(S3_BUCKET)' \
+			CHECKPOINT_DIR="s3a://$(S3_BUCKET)/$(CHECKPOINT_PREFIX)/$$job" \
 			envsubst '$(SQL_VARS)' < $(SQL_DIR)/$$job.sql.tmpl > $(SQL_OUT)/$$job.sql || exit 1; \
 		echo "Wrote $(SQL_OUT)/$$job.sql for TARGET=$(TARGET)"; \
 	done
@@ -68,11 +80,13 @@ flink-sql: ## Write app/build/{raw,agg}.sql for TARGET (stream ARN from Terrafor
 # writing its SQL, starting the cluster if it isn't up and checking it has a
 # free slot for every job being submitted. The client runs in the JobManager
 # container, which has the jobs' jars.
+# With RESTORE=latest, a job resumes from the newest completed checkpoint (one
+# with a _metadata file) under its folder in S3, whichever run of the job wrote it.
 flink-run:     RUN_JOBS := $(JOBS)
 flink-run-raw: RUN_JOBS := raw
 flink-run-agg: RUN_JOBS := agg
 
-flink-run: ## Submit both jobs (raw + agg), starting the Flink cluster if needed
+flink-run: ## Submit both jobs (raw + agg) from their latest checkpoints (RESTORE=none: fresh), starting the Flink cluster if needed
 flink-run-raw: ## Submit only the raw job (records to S3 as-is)
 flink-run-agg: ## Submit only the aggregation job
 flink-run $(JOBS:%=flink-run-%): flink-sql
@@ -86,8 +100,19 @@ flink-run $(JOBS:%=flink-run-%): flink-sql
 		echo "Flink has $$free free task slot(s); $$need needed (one per job)." >&2; \
 		echo "Run make flink-restart, or cancel jobs you no longer need." >&2; exit 1; }
 	@for job in $(RUN_JOBS); do \
-		echo "Submitting $$job job ($(SQL_OUT)/$$job.sql)"; \
-		$(COMPOSE) exec -T jobmanager bin/sql-client.sh -f $(CONTAINER_SQL_DIR)/$$job.sql || exit 1; \
+		from=; \
+		if [ $(RESTORE) = latest ]; then \
+			found=$$($(AWS_CLI) s3api list-objects-v2 --bucket $(S3_BUCKET) \
+				--prefix $(CHECKPOINT_PREFIX)/$$job/ --output text \
+				--query "Contents[?ends_with(Key, '/_metadata')].[LastModified, Key]" \
+				</dev/null) || exit 1; \
+			key=$$(printf '%s\n' "$$found" | sort | tail -n 1 | cut -s -f 2); \
+			[ -z "$$key" ] || from=s3a://$(S3_BUCKET)/$${key%/_metadata}; \
+		fi; \
+		echo "Submitting $$job job ($(SQL_OUT)/$$job.sql) from $${from:-the start (no checkpoint)}"; \
+		$(COMPOSE) exec -T jobmanager bin/sql-client.sh \
+			$${from:+-D execution.state-recovery.path=$$from} \
+			-f $(CONTAINER_SQL_DIR)/$$job.sql || exit 1; \
 	done
 
 # The containers get this TARGET's S3 settings and, for TARGET=aws, the AWS

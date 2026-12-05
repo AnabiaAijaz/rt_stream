@@ -43,6 +43,11 @@ The jobs commit files to S3 on each checkpoint (every 30 s). The `agg` job
 writes a window about 1 minute after it closes, so `page_views_agg` takes a
 little longer to fill.
 
+Checkpoints are saved in the same bucket, under `checkpoints/raw/` and
+`checkpoints/agg/`, so they outlive the jobs and the Flink cluster. Each
+`make flink-run` resumes a job from its latest checkpoint, so it picks up where
+it left off; a job with no checkpoint yet reads the stream from the start.
+
 Flink's web UI is at <http://localhost:8081>, and LocalStack runs at
 <http://localhost:4566>.
 
@@ -56,6 +61,7 @@ Flink's web UI is at <http://localhost:8081>, and LocalStack runs at
 | `make read-s3 SQL='SELECT postcode, sum(pageviews) FROM page_views_agg GROUP BY 1'` | Run your own DuckDB query over the output. `page_views` skips lines that aren't valid JSON; the files keep them |
 | `make put DATA='not json'` | Put a single record, e.g. a malformed one |
 | `make flink-run-raw` / `make flink-run-agg` | Submit only one job |
+| `make flink-run RESTORE=none` | Start the jobs fresh, from the start of the stream, instead of from their latest checkpoints |
 | `make flink-logs` | Follow the JobManager and TaskManager logs |
 | `make test` | Run the integration tests (about 1 minute); needs both jobs running. `ARGS='-k raw'` passes options to pytest |
 
@@ -74,7 +80,10 @@ folder's targets:
 
 - **Job SQL:** edit `app/sql/*.sql.tmpl`, then run `make flink-run` again. It
   fills in the templates (writing `app/build/`) and submits the jobs. Cancel
-  the old jobs first, in the UI, or with `make flink-restart`.
+  the old jobs first, in the UI, or with `make flink-restart`. The jobs resume
+  from their checkpoints; if a change no longer fits a job's saved state, the
+  job fails to start. Run `make flink-run RESTORE=none` to start it fresh: it
+  then reads the whole stream again, so it writes some output a second time.
 - **Flink, Hadoop or connector versions:** they're set at the top of
   `app/Makefile`. `make flink-restart` rebuilds the image with them.
 - **Stream, consumer or bucket names:** they're set in `common.mk` and
@@ -84,7 +93,7 @@ folder's targets:
 ## Stopping and cleaning up
 
 ```sh
-make flink-stop        # stop and remove the Flink containers (running jobs stop with them)
+make flink-stop        # stop and remove the Flink containers (running jobs stop with them; flink-run resumes them)
 make localstack-down   # stop LocalStack; its streams and buckets are not kept
 make flink-clean       # also remove the Flink image and the generated SQL
 make clean             # all of the above, plus the images and files the project built
@@ -96,8 +105,9 @@ AWS and their Terraform state are left alone (remove them with
 project pulls, such as LocalStack's and Terraform's, stay cached. Start again
 with `make tf-apply flink-run`.
 
-LocalStack doesn't keep its data between restarts. After `make localstack-up`,
-run `make tf-apply` and `make flink-run` again.
+LocalStack doesn't keep its data between restarts, checkpoints included. After
+`make localstack-up`, run `make tf-apply` and `make flink-run` again; the jobs
+start fresh.
 
 LocalStack's Kinesis can fall behind the real clock (seen after the computer
 slept), stamping records as received in the past. The `agg` job then takes
