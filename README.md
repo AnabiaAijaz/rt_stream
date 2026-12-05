@@ -1,8 +1,7 @@
 # rt-stream
 
 A real-time pipeline: page-view events are put on a Kinesis stream, and two
-Flink SQL jobs read them through their own Enhanced Fan-Out (EFO) consumers and
-write them to S3:
+Flink SQL jobs each read them by polling the stream and write them to S3:
 
 | Job   | Output                         | What it writes                                     |
 |-------|--------------------------------|----------------------------------------------------|
@@ -33,7 +32,7 @@ so you don't need to install them.
 Run these from the repo root:
 
 ```sh
-make tf-apply        # start LocalStack; create the stream, EFO consumers and bucket
+make tf-apply        # start LocalStack; create the stream and bucket
 make flink-run       # start Flink if it isn't running (building its image takes a few minutes the first time), then submit both jobs
 make generate-data   # put 10 random events every 5 s until Ctrl-C
 make read-s3         # show the newest rows the jobs wrote to S3
@@ -86,7 +85,7 @@ folder's targets:
   then reads the whole stream again, so it writes some output a second time.
 - **Flink, Hadoop or connector versions:** they're set at the top of
   `app/Makefile`. `make flink-restart` rebuilds the image with them.
-- **Stream, consumer or bucket names:** they're set in `common.mk` and
+- **Stream or bucket names:** they're set in `common.mk` and
   `env/*.mk`. You can override them on the command line, e.g.
   `make tf-apply STREAM_NAME=other`.
 
@@ -132,6 +131,6 @@ make flink-run     TARGET=aws S3_BUCKET=my-unique-bucket
 - **Credentials:** the Flink containers only receive the `AWS_ACCESS_KEY_ID`,
   `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` variables, so export them
   before starting Flink.
-- **Cost:** Kinesis and EFO bill per shard-hour even when idle. Remove
+- **Cost:** Kinesis bills per shard-hour even when idle. Remove
   everything with `make tf-destroy TARGET=aws S3_BUCKET=my-unique-bucket` when
   you're done.

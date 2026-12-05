@@ -30,7 +30,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from conftest import (CONSUMERS, JOB_NAMES, STREAM, S3Table, epoch, log, num_restarts,
+from conftest import (JOB_NAMES, STREAM, S3Table, epoch, log, num_restarts,
                       payload, put_records, read_raw, running_jobs, wait_for)
 
 # The agg job's watermark trails the newest event by this much (seconds)
@@ -145,18 +145,6 @@ def _hms(seconds):
     return datetime.fromtimestamp(seconds, timezone.utc).strftime("%H:%M:%S UTC")
 
 
-# --- Setup -------------------------------------------------------------------
-
-def test_each_job_has_its_own_active_efo_consumer(kinesis):
-    arn = kinesis.describe_stream_summary(StreamName=STREAM)["StreamDescriptionSummary"]["StreamARN"]
-    status = {c["ConsumerName"]: c["ConsumerStatus"]
-              for c in kinesis.list_stream_consumers(StreamARN=arn)["Consumers"]}
-    assert CONSUMERS["raw"] != CONSUMERS["agg"]
-    for job, name in CONSUMERS.items():
-        assert status.get(name) == "ACTIVE", \
-            f"{job} job's consumer {name} is {status.get(name)} (run make tf-apply)"
-
-
 # --- Raw job -----------------------------------------------------------------
 
 def test_raw_writes_every_record_unchanged(sent, raw_rows):
@@ -180,6 +168,11 @@ def test_agg_counts_page_views_per_postcode_per_minute(sent, agg_rows):
            for r in agg_rows if r["postcode"] in sent.agg_counts]
     want = [(pc, sent.window, sent.window + 60, n) for pc, n in sent.agg_counts.items()]
     assert sorted(got) == sorted(want)
+
+    # dt is the (UTC) date the window starts
+    day = datetime.fromtimestamp(sent.window, timezone.utc).date().isoformat()
+    for r in agg_rows:
+        assert r["dt"] == day, r
 
 
 def test_agg_drops_late_records(sent, agg_rows):

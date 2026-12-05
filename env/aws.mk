@@ -7,8 +7,8 @@
 # shell that has them, e.g. after
 #   eval "$(aws configure export-credentials --format env)"
 #
-# Real resources cost money while they exist (Kinesis and EFO bill per
-# shard-hour, even when idle): `make tf-destroy TARGET=aws` when done.
+# Real resources cost money while they exist (Kinesis bills per shard-hour,
+# even when idle): `make tf-destroy TARGET=aws` when done.
 
 USES_LOCALSTACK :=
 

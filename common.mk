@@ -16,18 +16,13 @@ AWS_REGION    ?= us-east-1
 STREAM_NAME   ?= rt-stream
 SHARD_COUNT   ?= 1
 
-# One EFO consumer per Flink job, so each job gets its own read throughput and
-# subscriptions and neither can disturb the other
-RAW_CONSUMER_NAME ?= rt-stream-efo-raw
-AGG_CONSUMER_NAME ?= rt-stream-efo-agg
-
 LOCALSTACK_URL := http://localhost:4566
 
 # The Flink cluster's REST API and UI (the JobManager container's published port)
 FLINK_REST ?= http://localhost:8081
 
 # Read by local-run/docker-compose.yml and the app/sql templates
-export AWS_REGION STREAM_NAME RAW_CONSUMER_NAME AGG_CONSUMER_NAME
+export AWS_REGION STREAM_NAME
 
 # Containers run as the current user so files they write stay ours
 DOCKER_RUN := docker run --rm --user $$(id -u):$$(id -g)

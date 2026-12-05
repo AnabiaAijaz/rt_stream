@@ -1,6 +1,6 @@
 -- Aggregation job: page views per postcode per 1-minute event-time window, to
--- S3. Runs independently of the raw job (app/sql/raw.sql.tmpl) and reads
--- through its own EFO consumer.
+-- S3. Runs independently of the raw job (app/sql/raw.sql.tmpl), polling the
+-- stream on its own.
 --
 -- `make flink-sql` fills in the ${...} values for the chosen TARGET and writes
 -- app/build/agg.sql (don't edit that).
@@ -59,16 +59,23 @@ CREATE TEMPORARY TABLE page_views (
   -- Endpoint and credentials for this TARGET (env/<target>.mk)
 ${FLINK_KINESIS_AWS_OPTIONS}
 
-  'source.init.position'     = 'TRIM_HORIZON',
-  'source.reader.type'       = 'EFO',
-  'source.efo.consumer.name' = '${AGG_CONSUMER_NAME}',
-  'source.efo.lifecycle'     = 'SELF_MANAGED',       -- created by Terraform
+  'source.init.position' = 'TRIM_HORIZON',
+
+  -- Polls the shards with GetRecords, which Kinesis allows 5 times a second per
+  -- shard across all readers. Both jobs poll, so each waits between calls to
+  -- stay at 2 a second: up to 1 s more latency, which the low volume allows.
+  'source.reader.type'                            = 'POLLING',
+  'source.reader.empty-records-fetch-interval'    = '1 s',
+  'source.reader.nonempty-records-fetch-interval' = '500 ms',
 
   'format'                   = 'json',
   'json.ignore-parse-errors' = 'true'
 );
 
--- S3 sink, partitioned by the date each window is written (dt=YYYY-MM-DD).
+-- S3 sink, partitioned by the date each window starts (dt=YYYY-MM-DD), so a
+-- window lands in the same partition however late, or how many times, it is
+-- processed, and a day's partition holds exactly that day's windows. (The raw
+-- job partitions by arrival date instead: it doesn't parse the event time.)
 -- Needs the flink-s3-fs-hadoop plugin, this TARGET's s3.* settings and the
 -- Parquet format jars (all set up by the Flink image and its compose services)
 CREATE TEMPORARY TABLE page_views_agg_s3 (
@@ -103,7 +110,7 @@ SELECT
   window_start,
   window_end,
   COUNT(*) AS pageviews,
-  DATE_FORMAT(CURRENT_TIMESTAMP, 'yyyy-MM-dd') AS dt
+  DATE_FORMAT(window_start, 'yyyy-MM-dd') AS dt
 FROM TABLE(
   TUMBLE(TABLE page_views_on_time, DESCRIPTOR(event_time), INTERVAL '1' MINUTE)
 )

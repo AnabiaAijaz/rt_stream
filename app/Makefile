@@ -20,7 +20,7 @@ FLINK_SERVICES := jobmanager taskmanager
 # Where the JobManager container sees app/build/ (mounted by the compose file)
 CONTAINER_SQL_DIR := /opt/rt-stream/sql
 
-# Independent Flink SQL jobs, each with its own sink and EFO consumer:
+# Independent Flink SQL jobs, each polling the stream and with its own sink:
 #   raw  every record, unparsed, to s3://$(S3_BUCKET)/page_views (app/sql/raw.sql.tmpl)
 #   agg  per-postcode 1-minute counts to .../page_views_agg (app/sql/agg.sql.tmpl)
 JOBS    := raw agg
@@ -39,8 +39,7 @@ $(error Unknown RESTORE '$(RESTORE)'; expected latest or none)
 endif
 
 # The only ${VARS} filled into the templates; any other $ is left alone
-SQL_VARS := $$STREAM_ARN $$AWS_REGION $$RAW_CONSUMER_NAME $$AGG_CONSUMER_NAME \
-            $$S3_BUCKET $$CHECKPOINT_DIR $$FLINK_KINESIS_AWS_OPTIONS
+SQL_VARS := $$STREAM_ARN $$AWS_REGION $$S3_BUCKET $$CHECKPOINT_DIR $$FLINK_KINESIS_AWS_OPTIONS
 
 # Each job runs at parallelism.default (1), and jobs never share slots, so the
 # TaskManager needs one slot per job to run them all at once

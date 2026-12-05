@@ -1,4 +1,4 @@
-# Terraform for the stream, its EFO consumers and the bucket. Where they're created
+# Terraform for the stream and the bucket. Where they're created
 # depends on TARGET (see env/); for TARGET=local, plan, apply and destroy start
 # LocalStack first.
 
@@ -14,8 +14,6 @@ TF := $(DOCKER_RUN) --network host $(TF_DOCKER_FLAGS) $(AWS_CREDENTIALS_DOCKER) 
 	-e TF_VAR_force_destroy=$(TF_FORCE_DESTROY) \
 	-e TF_VAR_aws_region=$(AWS_REGION) \
 	-e TF_VAR_stream_name=$(STREAM_NAME) \
-	-e TF_VAR_raw_consumer_name=$(RAW_CONSUMER_NAME) \
-	-e TF_VAR_agg_consumer_name=$(AGG_CONSUMER_NAME) \
 	-e TF_VAR_shard_count=$(SHARD_COUNT) \
 	-e TF_VAR_s3_bucket=$(S3_BUCKET) \
 	$(TF_IMAGE)
@@ -30,7 +28,7 @@ tf-init: ## terraform init
 tf-plan: $(LOCALSTACK) tf-init ## terraform plan
 	$(TF) plan
 
-tf-apply: $(LOCALSTACK) tf-init ## terraform apply: the Kinesis stream, its EFO consumers and the bucket
+tf-apply: $(LOCALSTACK) tf-init ## terraform apply: the Kinesis stream and the bucket
 	$(TF) apply $(TF_APPLY_FLAGS)
 
 tf-destroy: $(LOCALSTACK) tf-init ## terraform destroy

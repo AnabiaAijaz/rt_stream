@@ -1,10 +1,10 @@
 """Shared setup for the integration tests of the Flink jobs.
 
-The tests run against the pipeline as deployed: the Kinesis stream, its EFO
-consumers and the bucket (make tf-apply), and both Flink jobs running on the
-local cluster (make flink-run). They put records tagged with postcodes unique to
-the run and look for them in the jobs' S3 output, so other data on the stream
-doesn't disturb them. Settings come from the environment (see tests/Makefile).
+The tests run against the pipeline as deployed: the Kinesis stream and the
+bucket (make tf-apply), and both Flink jobs running on the local cluster (make
+flink-run). They put records tagged with postcodes unique to the run and look
+for them in the jobs' S3 output, so other data on the stream doesn't disturb
+them. Settings come from the environment (see tests/Makefile).
 """
 import io
 import json
@@ -24,7 +24,6 @@ logging.getLogger("botocore").setLevel(logging.WARNING)  # no "Found credentials
 STREAM = os.environ["STREAM_NAME"]
 BUCKET = os.environ["S3_BUCKET"]
 REGION = os.environ["AWS_REGION"]
-CONSUMERS = {"raw": os.environ["RAW_CONSUMER_NAME"], "agg": os.environ["AGG_CONSUMER_NAME"]}
 FLINK_REST = os.environ["FLINK_REST"]
 
 # pipeline.name of each job (app/sql/*.sql.tmpl)

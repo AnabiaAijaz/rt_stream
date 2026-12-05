@@ -11,9 +11,7 @@ ARG FLINK_VERSION
 ARG JAVA_VERSION
 
 # --- Kinesis connector, built from flink-connector-aws at a pinned commit, and
-# the Parquet format jars from Maven Central (checksums verified by Maven).
-# The released SQL connector (6.0.1-2.0) leaves out software.amazon.eventstream,
-# so EFO reads fail with NoClassDefFoundError ---
+# the Parquet format jars from Maven Central (checksums verified by Maven) ---
 FROM maven:3.9-eclipse-temurin-${JAVA_VERSION} AS jars
 ARG FLINK_VERSION
 ARG HADOOP_VERSION

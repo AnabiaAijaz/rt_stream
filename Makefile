@@ -1,5 +1,5 @@
 # rt-stream: local Kinesis + S3 (LocalStack), Terraform infra and two Flink SQL
-# jobs (raw records and per-postcode aggregates), each with its own EFO consumer.
+# jobs (raw records and per-postcode aggregates), each polling the stream.
 #
 # Each folder owns its own Makefile, targets and dependencies (e.g. tf-apply
 # starts LocalStack, flink-run writes the SQL and starts Flink). This file just

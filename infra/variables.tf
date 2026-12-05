@@ -19,16 +19,6 @@ variable "stream_name" {
   type = string
 }
 
-variable "raw_consumer_name" {
-  description = "EFO consumer of the raw Flink job (records to S3 as-is)."
-  type        = string
-}
-
-variable "agg_consumer_name" {
-  description = "EFO consumer of the aggregation Flink job."
-  type        = string
-}
-
 variable "shard_count" {
   type = number
 }

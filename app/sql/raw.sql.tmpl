@@ -1,5 +1,5 @@
 -- Raw job: every Kinesis record, byte for byte, to S3. Runs independently of the
--- aggregation job (app/sql/agg.sql.tmpl) and reads through its own EFO consumer.
+-- aggregation job (app/sql/agg.sql.tmpl), polling the stream on its own.
 --
 -- `make flink-sql` fills in the ${...} values for the chosen TARGET and writes
 -- app/build/raw.sql (don't edit that).
@@ -35,10 +35,14 @@ CREATE TEMPORARY TABLE page_views (
   -- Endpoint and credentials for this TARGET (env/<target>.mk)
 ${FLINK_KINESIS_AWS_OPTIONS}
 
-  'source.init.position'     = 'TRIM_HORIZON',
-  'source.reader.type'       = 'EFO',
-  'source.efo.consumer.name' = '${RAW_CONSUMER_NAME}',
-  'source.efo.lifecycle'     = 'SELF_MANAGED',       -- created by Terraform
+  'source.init.position' = 'TRIM_HORIZON',
+
+  -- Polls the shards with GetRecords, which Kinesis allows 5 times a second per
+  -- shard across all readers. Both jobs poll, so each waits between calls to
+  -- stay at 2 a second: up to 1 s more latency, which the low volume allows.
+  'source.reader.type'                            = 'POLLING',
+  'source.reader.empty-records-fetch-interval'    = '1 s',
+  'source.reader.nonempty-records-fetch-interval' = '500 ms',
 
   'format' = 'raw'
 );
