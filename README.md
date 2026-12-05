@@ -13,10 +13,9 @@ Flink SQL jobs each read them by polling the stream and write them to an
 The `raw` job doesn't parse records: Flink's `raw` format passes each record's
 bytes through unchanged. Malformed records are kept as they were sent. The
 `agg` job parses the JSON and skips
-records it can't read, and events stamped more than 10 s after Kinesis received
-them (from the future). It uses no watermark: it writes a count of 1 for each
-event to the event's window, and the merge engine adds them up, so a late event
-still counts in its window.
+records it can't read or that have no timestamp. It uses no watermark: it
+writes a count of 1 for each event to the event's window, and the merge engine
+adds them up, so a late (or future) event still counts in its window.
 
 Locally, Kinesis and S3 come from [LocalStack](https://github.com/localstack/localstack),
 and Flink runs as a JobManager and a TaskManager in Docker. The same commands
@@ -116,12 +115,6 @@ with `make tf-apply flink-run`.
 LocalStack doesn't keep its data between restarts, checkpoints included. After
 `make localstack-up`, run `make tf-apply` and `make flink-run` again; the jobs
 start fresh.
-
-LocalStack's Kinesis can fall behind the real clock (seen after the computer
-slept), stamping records as received in the past. The `agg` job then takes
-every event for one from the future and skips it, so `page_views_agg` stays
-empty. Start everything again with
-`make flink-stop localstack-down tf-apply flink-run`.
 
 ## Running on AWS
 

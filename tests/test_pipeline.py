@@ -9,7 +9,8 @@ check what each job made of it:
                                            with its count
   late  1 record 10 minutes old         -> kept by the raw job, counted by agg in
                                            its own window
-  future 1 record an hour ahead         -> kept by the raw job, skipped by agg
+  future 1 record an hour ahead         -> kept by the raw job, counted by agg in
+                                           its own window
   bad   2 malformed records             -> kept as-is by the raw job, skipped by
                                            agg; neither job restarts
 
@@ -102,16 +103,15 @@ def raw_rows(sent, raw_table):
 def agg_rows(paimon, jobs, sent):
     """The agg job's rows for this run's postcodes, once every count is there."""
     table = PaimonTable(paimon, "page_views_agg", jobs["agg"])
-    want = dict(sent.agg_counts, **{sent.postcode("LATE"): 1})
-    ours = set(want) | {sent.postcode("FUTURE")}
+    want = dict(sent.agg_counts, **{sent.postcode("LATE"): 1, sent.postcode("FUTURE"): 1})
 
     def check():
         got = {r["postcode"]: r["pageviews"] for r in table.rows() if r["postcode"] in want}
         return all(got.get(pc, 0) >= n for pc, n in want.items())
 
     wait_for("this run's counts in page_views_agg", check)
-    # Once more, so a count that went too far (or a future row) is committed too
-    return [r for r in table.rows() if r["postcode"] in ours]
+    # Once more, so a count that went too far is committed too
+    return [r for r in table.rows() if r["postcode"] in want]
 
 
 # --- Raw job -----------------------------------------------------------------
@@ -143,17 +143,14 @@ def test_agg_counts_page_views_per_postcode_per_minute(sent, agg_rows):
         assert r["dt"] == r["window_start"].date().isoformat(), r
 
 
-def test_agg_counts_late_records(sent, agg_rows):
-    # There's no watermark to drop it: it counts in the window it belongs to
-    window = sent.late["timestamp"] // 60 * 60
-    late = [(epoch(r["window_start"]), epoch(r["window_end"]), r["pageviews"])
-            for r in agg_rows if r["postcode"] == sent.postcode("LATE")]
-    assert late == [(window, window + 60, 1)]
-
-
-def test_agg_skips_future_records(sent, agg_rows):
-    future = [r for r in agg_rows if r["postcode"] == sent.postcode("FUTURE")]
-    assert future == [], "an event from the future was aggregated"
+@pytest.mark.parametrize("tag", ["late", "future"])
+def test_agg_counts_late_and_future_records(sent, agg_rows, tag):
+    # There's no watermark to drop them: each counts in the window it belongs to
+    record = getattr(sent, tag)
+    window = record["timestamp"] // 60 * 60
+    got = [(epoch(r["window_start"]), epoch(r["window_end"]), r["pageviews"])
+           for r in agg_rows if r["postcode"] == record["postcode"]]
+    assert got == [(window, window + 60, 1)]
 
 
 def test_raw_keeps_late_records(sent, raw_table):

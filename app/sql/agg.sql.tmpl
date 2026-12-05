@@ -28,13 +28,7 @@ CREATE TEMPORARY TABLE page_views (
   postcode    STRING,
   webpage     STRING,
   `timestamp` BIGINT,                                -- epoch seconds
-  event_time  AS TO_TIMESTAMP_LTZ(`timestamp`, 0),
-  -- When Kinesis received the record (ApproximateArrivalTimestamp)
-  arrival_time TIMESTAMP_LTZ(3) METADATA FROM 'timestamp' VIRTUAL,
-  -- An event stamped more than 10 s after it reached Kinesis (a skewed clock,
-  -- milliseconds sent as seconds) is from the future. Measured against the
-  -- arrival time, not the clock, so a replay decides the same way.
-  is_future AS TO_TIMESTAMP_LTZ(`timestamp`, 0) > arrival_time + INTERVAL '10' SECOND
+  event_time  AS TO_TIMESTAMP_LTZ(`timestamp`, 0)
 ) WITH (
   'connector'    = 'kinesis',
   'stream.arn'   = '${STREAM_ARN}',
@@ -90,9 +84,8 @@ CREATE TABLE IF NOT EXISTS paimon.`${PAIMON_DATABASE}`.page_views_agg (
   'bucket'                              = '1'
 );
 
--- Events from the future are left out: a skewed clock would count them in
--- windows that haven't happened yet. Records without a timestamp (is_future
--- is then NULL) are left out too.
+-- Records without a timestamp are left out: they have no window, and
+-- window_start is part of the table's key, which can't be NULL.
 INSERT INTO paimon.`${PAIMON_DATABASE}`.page_views_agg
 SELECT
   postcode,
@@ -103,5 +96,5 @@ SELECT
 FROM (
   SELECT postcode, FLOOR(CAST(event_time AS TIMESTAMP(3)) TO MINUTE) AS window_start
   FROM page_views
-  WHERE NOT is_future
+  WHERE `timestamp` IS NOT NULL
 );
