@@ -16,7 +16,10 @@ FLINK_IMAGE ?= rt-stream-flink:$(FLINK_VERSION)
 
 # The Flink services, in their own compose profile
 COMPOSE        := docker compose -f $(ROOT)/local-run/docker-compose.yml --profile flink
-FLINK_SERVICES := jobmanager taskmanager
+FLINK_SERVICES := jobmanager taskmanager flink-proxy
+
+# curl for FLINK_REST, with its basic-auth credentials (common.mk)
+FLINK_CURL := curl -fsS -m 5 -u "$$FLINK_REST_USER:$$FLINK_REST_PASSWORD"
 
 # Where the JobManager container sees app/build/ (mounted by the compose file)
 CONTAINER_SQL_DIR := /opt/rt-stream/sql
@@ -95,9 +98,9 @@ flink-run: ## Submit both jobs (raw + agg) from their latest checkpoints (RESTOR
 flink-run-raw: ## Submit only the raw job (records to Paimon as-is)
 flink-run-agg: ## Submit only the aggregation job
 flink-run $(JOBS:%=flink-run-%): flink-sql
-	@curl -fsS -m 5 -o /dev/null $(FLINK_REST)/overview 2>/dev/null \
+	@$(FLINK_CURL) -o /dev/null $(FLINK_REST)/overview 2>/dev/null \
 		|| { echo "Flink isn't running at $(FLINK_REST): starting it"; $(MAKE) flink-start; }
-	@overview=$$(curl -fsS -m 5 $(FLINK_REST)/overview) \
+	@overview=$$($(FLINK_CURL) $(FLINK_REST)/overview) \
 		|| { echo "Flink isn't reachable at $(FLINK_REST): see make flink-logs" >&2; exit 1; }; \
 	free=$$(echo "$$overview" | grep -o '"slots-available":[0-9]*' | cut -d: -f2); \
 	need=$(words $(RUN_JOBS)); \

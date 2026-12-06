@@ -46,3 +46,28 @@ resource "aws_s3_bucket_versioning" "rt" {
     status = "Enabled"
   }
 }
+
+# Flink deletes old checkpoints and Paimon deletes files it compacts or expires,
+# so noncurrent versions pile up quickly: they're kept for a week, then removed,
+# along with delete markers left with no versions behind them
+resource "aws_s3_bucket_lifecycle_configuration" "rt" {
+  bucket = aws_s3_bucket.rt.id
+
+  # Versioning must be enabled before noncurrent-version rules apply
+  depends_on = [aws_s3_bucket_versioning.rt]
+
+  rule {
+    id     = "expire-noncurrent-versions"
+    status = "Enabled"
+
+    filter {}
+
+    noncurrent_version_expiration {
+      noncurrent_days = 7
+    }
+
+    expiration {
+      expired_object_delete_marker = true
+    }
+  }
+}

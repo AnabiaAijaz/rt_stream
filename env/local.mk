@@ -9,9 +9,12 @@ USES_LOCALSTACK := yes
 # Custom AWS endpoint (empty = the real AWS endpoints)
 AWS_ENDPOINT := $(LOCALSTACK_URL)
 
-# The same, as the Flink containers reach it: LocalStack's service name on
-# their shared compose network (local-run/docker-compose.yml)
-FLINK_AWS_ENDPOINT := http://localstack:4566
+# The same, as the Flink containers reach it: over HTTPS, at the name
+# LocalStack's certificate is for, an alias of LocalStack on their shared compose
+# network (local-run/docker-compose.yml). The bucket is encrypted with SSE-KMS,
+# and the S3 filesystem's AWS SDK refuses SSE-KMS requests (the copy behind each
+# rename, e.g. Paimon's schema and snapshot files) over plain HTTP.
+FLINK_AWS_ENDPOINT := https://localhost.localstack.cloud:4566
 
 S3_BUCKET ?= rt-stream-bucket
 

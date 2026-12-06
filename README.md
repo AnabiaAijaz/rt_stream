@@ -49,7 +49,8 @@ Checkpoints are saved in the same bucket, under `checkpoints/raw/` and
 `make flink-run` resumes a job from its latest checkpoint, so it picks up where
 it left off; a job with no checkpoint yet reads the stream from the start.
 
-Flink's web UI is at <http://localhost:8081>, and LocalStack runs at
+Flink's web UI is at <http://localhost:8081> (user `test`, password `test`:
+`FLINK_REST_USER` and `FLINK_REST_PASSWORD` in `common.mk`), and LocalStack runs at
 <http://localhost:4566>.
 
 ## Common tasks

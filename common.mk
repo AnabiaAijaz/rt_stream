@@ -23,11 +23,15 @@ PAIMON_DATABASE := rt_stream
 
 LOCALSTACK_URL := http://localhost:4566
 
-# The Flink cluster's REST API and UI (the JobManager container's published port)
-FLINK_REST ?= http://localhost:8081
+# The Flink cluster's REST API and UI, through the basic-auth proxy in front of
+# the JobManager (flink-proxy in local-run/docker-compose.yml), and its credentials
+FLINK_REST          ?= http://localhost:8081
+FLINK_REST_USER     ?= test
+FLINK_REST_PASSWORD ?= test
 
-# Read by local-run/docker-compose.yml and the app/sql templates
-export AWS_REGION STREAM_NAME
+# Read by local-run/docker-compose.yml, the app/sql templates and the curl calls
+# to FLINK_REST
+export AWS_REGION STREAM_NAME FLINK_REST_USER FLINK_REST_PASSWORD
 
 # Containers run as the current user so files they write stay ours
 DOCKER_RUN := docker run --rm --user $$(id -u):$$(id -g)

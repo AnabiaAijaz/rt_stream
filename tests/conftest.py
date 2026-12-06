@@ -6,6 +6,7 @@ flink-run). They put records tagged with postcodes unique to the run and look
 for them in the jobs' Paimon tables, so other data on the stream doesn't
 disturb them. Settings come from the environment (see tests/Makefile).
 """
+import base64
 import json
 import logging
 import os
@@ -25,6 +26,9 @@ STREAM = os.environ["STREAM_NAME"]
 BUCKET = os.environ["S3_BUCKET"]
 REGION = os.environ["AWS_REGION"]
 FLINK_REST = os.environ["FLINK_REST"]
+# Basic auth for FLINK_REST (the proxy in front of Flink, local-run/docker-compose.yml)
+FLINK_AUTH = "Basic " + base64.b64encode(
+    f'{os.environ["FLINK_REST_USER"]}:{os.environ["FLINK_REST_PASSWORD"]}'.encode()).decode()
 PAIMON_PREFIX = os.environ["PAIMON_PREFIX"]
 PAIMON_DATABASE = os.environ["PAIMON_DATABASE"]
 # Set for LocalStack (TARGET=local), unset for AWS
@@ -41,13 +45,15 @@ OUTPUT_TIMEOUT = 60
 # --- Flink -------------------------------------------------------------------
 
 def flink_get(path):
-    with urllib.request.urlopen(FLINK_REST + path, timeout=10) as resp:
+    req = urllib.request.Request(FLINK_REST + path, headers={"Authorization": FLINK_AUTH})
+    with urllib.request.urlopen(req, timeout=10) as resp:
         return json.load(resp)
 
 
 def flink_post(path, body=None):
     req = urllib.request.Request(FLINK_REST + path, data=json.dumps(body or {}).encode(),
-                                 headers={"Content-Type": "application/json"}, method="POST")
+                                 headers={"Content-Type": "application/json", "Authorization": FLINK_AUTH},
+                                 method="POST")
     with urllib.request.urlopen(req, timeout=10) as resp:
         return json.load(resp)
 
