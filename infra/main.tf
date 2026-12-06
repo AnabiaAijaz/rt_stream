@@ -1,10 +1,38 @@
+# One customer-managed key encrypts both the stream and the bucket's objects
+resource "aws_kms_key" "rt" {
+  description             = "${var.stream_name}: Kinesis stream and S3 bucket encryption"
+  enable_key_rotation     = true
+  deletion_window_in_days = 7
+}
+
+resource "aws_kms_alias" "rt" {
+  name          = "alias/${var.stream_name}"
+  target_key_id = aws_kms_key.rt.key_id
+}
+
 resource "aws_kinesis_stream" "rt" {
   name             = var.stream_name
   shard_count      = var.shard_count
   retention_period = 24
+  encryption_type  = "KMS"
+  kms_key_id       = aws_kms_key.rt.arn
 }
 
 resource "aws_s3_bucket" "rt" {
   bucket        = var.s3_bucket
   force_destroy = var.force_destroy
+}
+
+# Default encryption for every object written to the bucket (the jobs' Paimon
+# tables and checkpoints); the bucket key cuts the number of KMS requests
+resource "aws_s3_bucket_server_side_encryption_configuration" "rt" {
+  bucket = aws_s3_bucket.rt.id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm     = "aws:kms"
+      kms_master_key_id = aws_kms_key.rt.arn
+    }
+    bucket_key_enabled = true
+  }
 }

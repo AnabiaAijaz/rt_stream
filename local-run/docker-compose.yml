@@ -10,7 +10,7 @@ services:
     ports:
       - "4566:4566"
     environment:
-      SERVICES: kinesis,s3
+      SERVICES: kinesis,s3,kms
       AWS_DEFAULT_REGION: ${AWS_REGION}
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:4566/_localstack/health"]

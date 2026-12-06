@@ -19,6 +19,7 @@ provider "aws" {
     for_each = local.custom_endpoint ? [var.endpoint] : []
     content {
       kinesis = endpoints.value
+      kms     = endpoints.value
       s3      = endpoints.value
       sts     = endpoints.value
     }
