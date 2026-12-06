@@ -1,0 +1,32 @@
+flowchart LR
+    gen["make generate-data<br/>(scripts/gen_records.py)"] -- PutRecords --> stream
+
+    stream[["Kinesis stream<br/>(KMS-encrypted)"]]
+
+    subgraph flink["Flink cluster (Docker)"]
+        direction TB
+        raw_job["raw job<br/>record bytes, unparsed"]
+        agg_job["agg job<br/>count per postcode<br/>per 1-min window"]
+    end
+
+    subgraph bucket["S3 bucket (versioned, SSE-KMS)"]
+        direction TB
+        raw_tbl[("paimon/rt_stream.db/<br/>page_views")]
+        agg_tbl[("paimon/rt_stream.db/<br/>page_views_agg")]
+        chk[("checkpoints/raw/<br/>checkpoints/agg/")]
+    end
+
+    stream -- polls --> raw_job
+    stream -- polls --> agg_job
+    raw_job -- append --> raw_tbl
+    agg_job -- "+1 per event,<br/>merge engine sums" --> agg_tbl
+    raw_job & agg_job -. "every 30 s" .-> chk
+
+    subgraph obs["Monitoring and access"]
+        direction LR
+        proxy["flink-proxy (nginx)<br/>basic auth<br/>:8081 / :9090"] --> prom["Prometheus"]
+    end
+    prom -. scrapes metrics .-> flink
+    proxy -- web UI / REST --> flink
+
+    read["make read-s3<br/>(pypaimon + DuckDB)"] --> bucket

@@ -23,6 +23,15 @@ scraping its metrics and an nginx proxy asking for a password in front of both
 (see [Security](#security)). The same commands also work against a real AWS
 account (see [Running on AWS](#running-on-aws)).
 
+## Architecture
+
+![Architecture: generate-data puts events on the Kinesis stream; the raw and agg Flink jobs each poll it and write Paimon tables and checkpoints to the S3 bucket](docs/architecture.png)
+
+Terraform (`infra/`) creates the stream, the bucket and the KMS key that
+encrypts both. The diagram's source is `docs/architecture.mmd`; after editing
+it, re-render the PNG with
+`docker run --rm -u "$(id -u):$(id -g)" -v "$PWD/docs":/data minlag/mermaid-cli -i /data/architecture.mmd -o /data/architecture.png -b white -s 2`.
+
 ## Requirements
 
 - Docker with the Compose plugin (`docker compose`)
