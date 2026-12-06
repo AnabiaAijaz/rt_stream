@@ -84,8 +84,9 @@ CREATE TABLE IF NOT EXISTS paimon.`${PAIMON_DATABASE}`.page_views_agg (
   'bucket'                              = '1'
 );
 
--- Records without a timestamp are left out: they have no window, and
--- window_start is part of the table's key, which can't be NULL.
+-- Records without a timestamp or a postcode are left out: postcode and
+-- window_start are part of the table's key, which can't be NULL (and without a
+-- timestamp there's no window).
 INSERT INTO paimon.`${PAIMON_DATABASE}`.page_views_agg
 SELECT
   postcode,
@@ -96,5 +97,5 @@ SELECT
 FROM (
   SELECT postcode, FLOOR(CAST(event_time AS TIMESTAMP(3)) TO MINUTE) AS window_start
   FROM page_views
-  WHERE `timestamp` IS NOT NULL
+  WHERE `timestamp` IS NOT NULL AND postcode IS NOT NULL
 );
