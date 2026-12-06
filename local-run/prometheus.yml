@@ -1,0 +1,22 @@
+# Prometheus (local-run/docker-compose.yml) scraping the Flink cluster's
+# metrics: each JobManager and TaskManager serves them on port 9249 (the
+# Prometheus reporter, configured in the compose file's FLINK_PROPERTIES).
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # Cluster-level metrics: task slots, running jobs, checkpoints, JVM
+  - job_name: flink-jobmanager
+    static_configs:
+      - targets: ["jobmanager:9249"]
+
+  # Task and operator metrics (records in/out, backpressure, Kinesis source
+  # lag, Paimon sink), and each TaskManager's JVM. Found by DNS, so every
+  # TaskManager is scraped if there's more than one.
+  - job_name: flink-taskmanager
+    dns_sd_configs:
+      - names: ["taskmanager"]
+        type: A
+        port: 9249
+        refresh_interval: 15s

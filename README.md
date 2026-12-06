@@ -17,9 +17,11 @@ records it can't read or that have no timestamp. It uses no watermark: it
 writes a count of 1 for each event to the event's window, and the merge engine
 adds them up, so a late (or future) event still counts in its window.
 
-Locally, Kinesis and S3 come from [LocalStack](https://github.com/localstack/localstack),
-and Flink runs as a JobManager and a TaskManager in Docker. The same commands
-also work against a real AWS account (see [Running on AWS](#running-on-aws)).
+Locally, Kinesis, S3 and KMS come from [LocalStack](https://github.com/localstack/localstack),
+and Flink runs as a JobManager and a TaskManager in Docker, with Prometheus
+scraping its metrics and an nginx proxy asking for a password in front of both
+(see [Security](#security)). The same commands also work against a real AWS
+account (see [Running on AWS](#running-on-aws)).
 
 ## Requirements
 
@@ -34,7 +36,7 @@ so you don't need to install them.
 Run these from the repo root:
 
 ```sh
-make tf-apply        # start LocalStack; create the stream and bucket
+make tf-apply        # start LocalStack; create the KMS key, stream and bucket
 make flink-run       # start Flink if it isn't running (building its image takes a few minutes the first time), then submit both jobs
 make generate-data   # put 10 random events every 5 s until Ctrl-C
 make read-s3         # show the newest rows of the jobs' Paimon tables
@@ -49,9 +51,38 @@ Checkpoints are saved in the same bucket, under `checkpoints/raw/` and
 `make flink-run` resumes a job from its latest checkpoint, so it picks up where
 it left off; a job with no checkpoint yet reads the stream from the start.
 
-Flink's web UI is at <http://localhost:8081> (user `test`, password `test`:
-`FLINK_REST_USER` and `FLINK_REST_PASSWORD` in `common.mk`), and LocalStack runs at
-<http://localhost:4566>.
+Flink's web UI is at <http://localhost:8081> (user `test`, password `test`;
+see [Security](#security)), and LocalStack runs at <http://localhost:4566>.
+
+Prometheus scrapes the Flink cluster's metrics (every JobManager and
+TaskManager, every 15 s) and is at <http://localhost:9090>, with the same
+user and password as Flink's web UI. Try
+`flink_taskmanager_job_task_numRecordsIn` for records read, or
+`flink_jobmanager_job_lastCheckpointDuration` for checkpoints (Flink names
+the jobs `rt_stream_raw` and `rt_stream_agg` there). It starts and stops with
+Flink, and keeps nothing once stopped.
+
+## Security
+
+- **Encryption:** one customer-managed KMS key (`alias/<stream name>`, the
+  Terraform output `kms_key_arn`) encrypts the Kinesis stream and, as the
+  bucket's default encryption (SSE-KMS, with a bucket key), every object the
+  jobs write: Paimon tables and checkpoints.
+- **HTTPS to LocalStack:** locally, Flink reaches LocalStack at
+  `https://localhost.localstack.cloud:4566`, a network alias of its container,
+  because the S3 filesystem's AWS SDK refuses SSE-KMS requests over plain HTTP.
+  LocalStack downloads that name's certificate when it starts, so it needs
+  internet access then.
+- **Bucket versioning:** overwritten and deleted objects are kept as
+  noncurrent versions for 7 days, then removed (a lifecycle rule).
+- **Passwords on the web UIs:** Flink's REST API and web UI and Prometheus
+  have no auth of their own, so they're reached only through `flink-proxy`
+  (nginx, `local-run/flink-proxy.conf`), which asks for `FLINK_REST_USER` and
+  `FLINK_REST_PASSWORD` (`test`/`test` by default, in `common.mk`). To use your
+  own, export both before `make flink-restart`; `flink-run` and `test` use
+  them too.
+- **Ports on this machine only:** 8081 (Flink), 9090 (Prometheus) and 4566
+  (LocalStack, which has no auth) are published on `127.0.0.1`.
 
 ## Common tasks
 
@@ -64,7 +95,7 @@ Flink's web UI is at <http://localhost:8081> (user `test`, password `test`:
 | `make put DATA='not json'` | Put a single record, e.g. a malformed one |
 | `make flink-run-raw` / `make flink-run-agg` | Submit only one job |
 | `make flink-run RESTORE=none` | Start the jobs fresh, from the start of the stream, instead of from their latest checkpoints |
-| `make flink-logs` | Follow the JobManager and TaskManager logs |
+| `make flink-logs` | Follow the logs of the JobManager, TaskManager, proxy and Prometheus |
 | `make test` | Run the integration tests (about 1 minute); needs both jobs running. `ARGS='-k raw'` passes options to pytest |
 
 Each folder has its own Makefile with the same target names, and handles its
@@ -101,7 +132,7 @@ folder's targets:
 ## Stopping and cleaning up
 
 ```sh
-make flink-stop        # stop and remove the Flink containers (running jobs stop with them; flink-run resumes them)
+make flink-stop        # stop and remove the Flink containers, proxy and Prometheus (running jobs stop with them, and flink-run resumes them; Prometheus's metrics are lost)
 make localstack-down   # stop LocalStack; its streams and buckets are not kept
 make flink-clean       # also remove the Flink image and the generated SQL
 make clean             # all of the above, plus the images and files the project built
@@ -134,6 +165,13 @@ make flink-run     TARGET=aws S3_BUCKET=my-unique-bucket
 - **Credentials:** the Flink containers only receive the `AWS_ACCESS_KEY_ID`,
   `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` variables, so export them
   before starting Flink.
-- **Cost:** Kinesis bills per shard-hour even when idle. Remove
-  everything with `make tf-destroy TARGET=aws S3_BUCKET=my-unique-bucket` when
-  you're done.
+- **KMS permissions:** the stream and bucket are encrypted with the KMS key,
+  so the credentials need `kms:GenerateDataKey` (to put records and write
+  objects) and `kms:Decrypt` (to read them) on it, as well as their Kinesis
+  and S3 permissions.
+- **Cost:** Kinesis bills per shard-hour even when idle, and the KMS key has a
+  monthly charge. Remove everything with
+  `make tf-destroy TARGET=aws S3_BUCKET=my-unique-bucket` when you're done.
+  It won't delete a bucket that still holds data, and since the bucket is
+  versioned, that includes noncurrent versions and delete markers: empty it of
+  those first. The KMS key is deleted 7 days after `tf-destroy`.

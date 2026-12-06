@@ -14,9 +14,10 @@ AWS_CONNECTOR_COMMIT ?= 06f126f227b338de5ef41f96fadff4feea63a7a4
 
 FLINK_IMAGE ?= rt-stream-flink:$(FLINK_VERSION)
 
-# The Flink services, in their own compose profile
+# The Flink services, in their own compose profile, with Prometheus scraping
+# their metrics
 COMPOSE        := docker compose -f $(ROOT)/local-run/docker-compose.yml --profile flink
-FLINK_SERVICES := jobmanager taskmanager flink-proxy
+FLINK_SERVICES := jobmanager taskmanager flink-proxy prometheus
 
 # curl for FLINK_REST, with its basic-auth credentials (common.mk)
 FLINK_CURL := curl -fsS -m 5 -u "$$FLINK_REST_USER:$$FLINK_REST_PASSWORD"
@@ -126,19 +127,20 @@ flink-run $(JOBS:%=flink-run-%): flink-sql
 # The containers get this TARGET's S3 settings and, for TARGET=aws, the AWS
 # credentials in your shell (see env/aws.mk), so restart after switching TARGET.
 # app/build is created first: Docker would create a missing mount as root.
-flink-start: flink-image ## Start the Flink cluster in Docker (UI at FLINK_REST), building the image if needed
+flink-start: flink-image ## Start the Flink cluster in Docker (UI at FLINK_REST) and Prometheus (http://localhost:9090), building the image if needed
 	@mkdir -p $(SQL_OUT)
 	$(COMPOSE) up -d --wait $(FLINK_SERVICES)
 
-# Running jobs stop with the cluster; resubmit them with flink-run
-flink-stop: ## Stop and remove the Flink containers (and their running jobs)
-	$(COMPOSE) rm -sf $(FLINK_SERVICES)
+# Running jobs stop with the cluster; resubmit them with flink-run. Prometheus's
+# data (an anonymous volume) goes too.
+flink-stop: ## Stop and remove the Flink containers (and their running jobs) and Prometheus
+	$(COMPOSE) rm -sfv $(FLINK_SERVICES)
 
 flink-restart: ## Restart the Flink cluster, e.g. after switching TARGET
 	$(MAKE) flink-stop
 	$(MAKE) flink-start
 
-flink-logs: ## Follow the JobManager and TaskManager logs
+flink-logs: ## Follow the JobManager, TaskManager, proxy and Prometheus logs
 	$(COMPOSE) logs -f $(FLINK_SERVICES)
 
 flink-clean: ## Stop the Flink cluster, remove its image and the generated SQL (app/build/)

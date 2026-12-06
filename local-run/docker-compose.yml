@@ -37,8 +37,14 @@ services:
     environment: &flink-environment
       JOB_MANAGER_RPC_ADDRESS: jobmanager
       TASK_MANAGER_NUMBER_OF_TASK_SLOTS: ${FLINK_TASK_SLOTS-}
-      # TARGET-specific s3.* settings (FLINK_S3_PROPERTIES in env/<target>.mk)
-      FLINK_PROPERTIES: ${FLINK_S3_PROPERTIES-}
+      # TARGET-specific s3.* settings (FLINK_S3_PROPERTIES in env/<target>.mk),
+      # then the Prometheus reporter (its plugin ships with Flink): each
+      # JobManager and TaskManager serves its metrics on port 9249, for the
+      # prometheus service. One flat `key: value` per line.
+      FLINK_PROPERTIES: |-
+        ${FLINK_S3_PROPERTIES-}
+        metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
+        metrics.reporter.prom.port: 9249
       AWS_REGION: ${AWS_REGION}
       # TARGET=aws: credentials from the shell that starts the cluster (unset
       # ones stay unset). TARGET=local's jobs use fixed test credentials.
@@ -63,16 +69,19 @@ services:
       - jobmanager
     environment: *flink-environment
 
-  # Flink's REST API and web UI on the host, behind basic auth
-  # (local-run/flink-proxy.conf), with FLINK_REST_USER/FLINK_REST_PASSWORD from
-  # common.mk. Refuses to start without both.
+  # Flink's REST API and web UI, and Prometheus's UI and API, on the host,
+  # behind basic auth (local-run/flink-proxy.conf), with
+  # FLINK_REST_USER/FLINK_REST_PASSWORD from common.mk for both. Refuses to start
+  # without both.
   flink-proxy:
     image: nginx:1.30-alpine
     profiles: ["flink"]
     depends_on:
       - jobmanager
-    ports:
-      - "127.0.0.1:8081:8081"   # on this machine only
+      - prometheus
+    ports:   # on this machine only
+      - "127.0.0.1:8081:8081"   # Flink
+      - "127.0.0.1:9090:9090"   # Prometheus
     environment:
       FLINK_REST_USER: ${FLINK_REST_USER-}
       FLINK_REST_PASSWORD: ${FLINK_REST_PASSWORD-}
@@ -86,3 +95,21 @@ services:
           || { echo "FLINK_REST_USER and FLINK_REST_PASSWORD must be set" >&2; exit 1; }
         printf '%s:{PLAIN}%s\n' "$$FLINK_REST_USER" "$$FLINK_REST_PASSWORD" > /etc/nginx/htpasswd \
           && exec nginx -g 'daemon off;'
+
+  # Prometheus, scraping the Flink cluster's metrics (local-run/prometheus.yml).
+  # Starts and stops with Flink; its data goes with its container.
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    profiles: ["flink"]
+    depends_on:
+      - jobmanager
+      - taskmanager
+    # No published port: its UI and API (9090) have no auth, so they're reached
+    # from the host only through flink-proxy
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9090/-/ready"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
