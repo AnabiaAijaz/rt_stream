@@ -36,3 +36,13 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "rt" {
     bucket_key_enabled = true
   }
 }
+
+# Keeps overwritten and deleted objects as noncurrent versions, so they can be
+# restored
+resource "aws_s3_bucket_versioning" "rt" {
+  bucket = aws_s3_bucket.rt.id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
